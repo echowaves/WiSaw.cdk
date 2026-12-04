@@ -5,6 +5,7 @@ import { plainToClass } from 'class-transformer'
 
 import psql from '../../psql'
 import { assertValidUuid } from '../../utilities/assertValidUuid'
+import { buildCaptureRecord, canonicalCaptureBytes, decodeDeviceSecret, verifyCaptureHmac, type CaptureRecord } from '../../utilities/captureRecord'
 import { mapGeocodeResult, defaultToEmpty, type GeocodeResult } from '../../utilities/geocodeResult'
 
 import Photo from '../../models/photo'
@@ -32,17 +33,176 @@ async function reverseGeocode (lat: number, lon: number): Promise<GeocodeResult 
        }
     }
 
+/** The signed capture record off the wire. Optional fields because a resolver must not trust them. */
+interface CaptureArgs {
+  nonce?: unknown
+  capturedAt?: unknown
+  photoHash?: unknown
+  hmac?: unknown
+}
+
+interface NewPhotoRow {
+  photoId: string
+  uuid: string
+  lat: number
+  lon: number
+  video: boolean
+  createdAt: string
+  updatedAt: string
+  // The geocoder yields null for anything it could not resolve; the columns accept it.
+  locality: string | null
+  district: string | null
+  region: string | null
+  country: string | null
+  countryCode: string | null
+}
+
+/**
+ * The secret this device registered, as key bytes — or null when the device has none. Either way the
+ * upload is rejected: an unregistered uuid claiming a well-known device id must never fall through
+ * to "no signature required", which is why the client-claimed uuid carries no trust of its own.
+ */
+async function _lookupDeviceSecret (uuid: string): Promise<Buffer | null> {
+  const rows = (
+    await psql.query('SELECT secret FROM device_secrets WHERE uuid = $1', [uuid])
+  ).rows
+
+  if (rows.length === 0) return null
+
+  const secret = decodeDeviceSecret(rows[0].secret)
+  // A row whose secret will not decode is an unusable anchor: reject, and name the real reason —
+  // "unregistered" would send whoever debugs this looking in the wrong place.
+  if (secret === null) throw new Error('Stored device secret is not a valid key')
+  return secret
+}
+
+/**
+ * Rebuilds the canonical bytes the app signed and verifies them against the registered secret.
+ * Throws on a missing secret, malformed capture args, or a signature mismatch — so the only record
+ * this returns is a verified one, which is what keeps "no verified record ⇒ no photo row" in one place.
+ */
+async function _verifyCapture (uuid: string, photoId: string, video: boolean, capture: CaptureArgs): Promise<CaptureRecord> {
+  const secret = await _lookupDeviceSecret(uuid)
+  if (secret === null) throw new Error('Unregistered device: no capture secret stored for this uuid')
+
+  const record = buildCaptureRecord({
+    photoId,
+    nonce: capture.nonce,
+    capturedAt: capture.capturedAt,
+    photoHash: capture.photoHash,
+    video
+  })
+  if (record === null) throw new Error('Malformed capture record')
+
+  if (!verifyCaptureHmac({ secret, canonical: canonicalCaptureBytes(record), hmacB64: capture.hmac })) {
+    throw new Error('Capture signature mismatch')
+  }
+
+  return record
+}
+
+/** Has this nonce already bought a photo? The unique key is the real gate; this read answers early. */
+async function _nonceAlreadyRecorded (nonce: string): Promise<boolean> {
+  const rows = await psql.query('SELECT 1 FROM capture_nonces WHERE nonce = $1', [nonce])
+  return rows.rows.length > 0
+}
+
+/**
+ * A nonce we have already recorded buys nothing new. The one honest case is a client retrying a
+ * create whose response it never received: the photo row exists for this same device, so hand it
+ * back — exactly what the UNIQUE-violation path below does for a duplicate photoId. Anything else
+ * is a replay and is rejected without writing.
+ */
+async function _replayedPhoto (photoId: string, uuid: string): Promise<any> {
+  const existing = (
+    await psql.query('SELECT * FROM "Photos" WHERE "id" = $1 AND "uuid" = $2', [photoId, uuid])
+  ).rows
+
+  await psql.clean()
+
+  if (existing.length === 0) throw new Error('Capture record already used')
+  return plainToClass(Photo, existing[0])
+}
+
+/** Which table's unique index a 23505 came from; Postgres names it in constraint / table. */
+function _uniqueViolationOn (error: any, table: string): boolean {
+  if (error?.code !== '23505') return false
+  const where = `${String(error?.constraint ?? '')} ${String(error?.table ?? '')} ${String(error?.message ?? '')}`
+  return where.includes(table)
+}
+
+/**
+ * Photo row and its nonce in ONE statement, so neither can be committed without the other: both
+ * inserts are data-modifying CTEs of a single query, which Postgres runs as one implicit
+ * transaction — a unique violation on either rolls back both, and so does a Lambda dying mid-write.
+ * BEGIN/COMMIT is not an option here: this connection has no transaction id to pin, so statements
+ * from another concurrent invocation could land inside an open transaction and be committed by it.
+ */
+async function _insertPhotoWithNonce (row: NewPhotoRow, nonce: string): Promise<any | null> {
+  const rows = (
+    await psql.query(`
+      WITH new_photo AS (
+        INSERT INTO "Photos"
+          (
+                "id",
+                "uuid",
+                "location",
+                "video",
+                "createdAt",
+                "updatedAt",
+                "locality",
+                "district",
+                "region",
+                "country",
+                "countryCode"
+           ) values (
+              $1,
+              $2,
+          ST_MakePoint($4, $3),
+              $5,
+              $6,
+              $7,
+              $8,
+              $9,
+              $10,
+              $11,
+              $12
+             )
+        returning *
+      ),
+      nonce_recorded AS (
+        INSERT INTO capture_nonces (nonce, "createdAt")
+             values ($13, $14)
+        returning nonce
+      )
+      SELECT p.*
+        FROM new_photo p
+       WHERE EXISTS (SELECT 1 FROM nonce_recorded)
+                          `, [row.photoId, row.uuid, row.lat, row.lon, row.video, row.createdAt, row.updatedAt, row.locality, row.district, row.region, row.country, row.countryCode, nonce, Date.now()])
+  ).rows
+
+  return rows[0] ?? null
+}
+
 export default async function main (
   photoId: string,
   uuid: string,
   lat: number,
   lon: number,
   video: boolean,
+  capture: CaptureArgs = {},
 ) {
   assertValidUuid(photoId, 'photoId')
   assertValidUuid(uuid, 'uuid')
 
   await psql.connect()
+
+  // Device-bound capture: no verified record, no photo row. Everything that writes comes after this.
+  const record = await _verifyCapture(uuid, photoId, video, capture)
+
+  if (await _nonceAlreadyRecorded(record.nonce)) {
+    return await _replayedPhoto(photoId, uuid)
+  }
 
   // Check abuse reports — but if photo already exists (idempotent), skip abuse check and return existing
   const abuseCount = (
@@ -83,43 +243,43 @@ export default async function main (
   let photo
 
   try {
-    photo = (
-      await psql.query(`
-                    INSERT INTO "Photos"
-                      (
-                            "id",
-                            "uuid",
-                            "location",
-                            "video",
-                            "createdAt",
-                            "updatedAt",
-                            "locality",
-                            "district",
-                            "region",
-                            "country",
-                            "countryCode"
-                       ) values (
-                          $1,
-                          $2,
-                      ST_MakePoint($4, $3),
-                          $5,
-                          $6,
-                          $7,
-                          $8,
-                          $9,
-                          $10,
-                          $11,
-                          $12
-                         )
-                    returning *
-                          `, [photoId, uuid, lat, lon, video, createdAt, updatedAt, locality, district, region, country, countryCode])
-     ).rows[0]
+    photo = await _insertPhotoWithNonce({
+      photoId,
+      uuid,
+      lat,
+      lon,
+      video,
+      createdAt,
+      updatedAt,
+      locality,
+      district,
+      region,
+      country,
+      countryCode
+    }, record.nonce)
+
+    if (photo === null) {
+      // Committed without producing a row: the nonce had already been recorded, so nothing was
+      // written here. Same verdict as the pre-check above.
+      return await _replayedPhoto(photoId, uuid)
+    }
+
     await psql.clean()
+
+    // Forensic trail for the capture we accepted — which record, and the file hash inside it. Never
+    // the secret and never the hmac: those are the trust anchor, and a log line is not where they go.
+    console.log('capture verified', { photoId, uuid, nonce: record.nonce, photoHash: record.photoHash })
 
     await watch(photo.id, uuid)
 
     return plainToClass(Photo, photo)
   } catch (error: any) {
+    // The nonce raced a concurrent copy of this upload; the single statement rolled back, so neither
+    // a photo row nor a nonce was written. Same verdict as the pre-check above.
+    if (_uniqueViolationOn(error, 'capture_nonces')) {
+      return await _replayedPhoto(photoId, uuid)
+    }
+
     // Handle UNIQUE constraint violation (error code 23505) — photo already exists
     if (error?.code === '23505') {
       // Photo was created concurrently — return existing (idempotent)

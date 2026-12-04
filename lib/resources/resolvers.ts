@@ -41,6 +41,7 @@ export function createResolvers (scope: Construct, api: appsync.GraphqlApi, lamb
     { typeName: 'Mutation', fieldName: 'createComment' },
     { typeName: 'Mutation', fieldName: 'deleteComment' },
     { typeName: 'Mutation', fieldName: 'registerSecret' },
+    { typeName: 'Mutation', fieldName: 'registerDeviceSecret' },
     { typeName: 'Mutation', fieldName: 'updateSecret' },
     { typeName: 'Mutation', fieldName: 'createFriendship' },
     { typeName: 'Mutation', fieldName: 'acceptFriendshipRequest' },
