@@ -68,6 +68,7 @@ import unwatchPhoto from './controllers/photos/unwatch'
 import watchPhoto from './controllers/photos/watch'
 
 import registerSecret from './controllers/secrets/register'
+import registerDeviceSecret from './controllers/devices/registerDeviceSecret'
 
 import acceptFriendshipRequest from './controllers/friendships/acceptFriendshipRequest'
 import createFriendship from './controllers/friendships/createFriendship'
@@ -99,6 +100,10 @@ interface AppSyncEvent {
     description: string
     commentId: bigint
     video: boolean
+    captureNonce: string
+    captureCapturedAt: number
+    capturePhotoHash: string
+    captureHmac: string
     width: number
     height: number
     assetKey: string
@@ -256,7 +261,14 @@ const mutationHandlers: Record<string, HandlerDefinition> = {
   },
   createPhoto: {
     resolver: createPhoto,
-    getArgs: (args) => [args.photoId, args.uuid, args.lat, args.lon, args.video, args.width, args.height]
+    // The signed capture record rides as one object rather than four positional args, so a missing
+    // field cannot silently shift the arguments behind it. (width/height were never read here.)
+    getArgs: (args) => [args.photoId, args.uuid, args.lat, args.lon, args.video, {
+      nonce: args.captureNonce,
+      capturedAt: args.captureCapturedAt,
+      photoHash: args.capturePhotoHash,
+      hmac: args.captureHmac
+    }]
   },
   watchPhoto: {
     resolver: watchPhoto,
@@ -281,6 +293,10 @@ const mutationHandlers: Record<string, HandlerDefinition> = {
   registerSecret: {
     resolver: registerSecret,
     getArgs: (args) => [args.uuid, args.nickName, args.secret]
+  },
+  registerDeviceSecret: {
+    resolver: registerDeviceSecret,
+    getArgs: (args) => [args.uuid, args.secret]
   },
   updateSecret: {
     resolver: updateSecret,

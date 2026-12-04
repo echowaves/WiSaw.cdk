@@ -42,6 +42,12 @@ type Photo {
   countryCode: String
 }
 
+# registerDeviceSecret echoes back only the device id. The secret is write-only on purpose: an
+# echo would turn any read of this field into a credential leak, and nothing needs to read it.
+type DeviceRegistration {
+  uuid: String!
+}
+
 type AbuseReport {
   id: ID!
   # photo: Photo!
@@ -384,12 +390,22 @@ type Mutation {
     uuid: String!
   ): AbuseReport!
 
+  # The capture* args are the device-signed record minted at capture time (see the app's
+  # src/utils/deviceCredential.js). They are required: no signed record, no photo row. `uuid`
+  # stays the idempotency key and is NOT identity — the registered device secret is the only
+  # trust anchor. The server rebuilds the canonical bytes
+  # JSON.stringify({ photoId, nonce, capturedAt, photoHash, type }) with that fixed key order,
+  # no whitespace, and type = video ? 'video' : 'image'.
   createPhoto(
     photoId: String!
     uuid: String!
     lat: Float!
     lon: Float!
     video: Boolean
+    captureNonce: String!
+    captureCapturedAt: Float!
+    capturePhotoHash: String!
+    captureHmac: String!
     ): Photo!
 
   watchPhoto(
@@ -427,6 +443,13 @@ type Mutation {
     secret: String!    
     newSecret: String!
   ): Secret!
+
+# Device-bound capture (Option A): the app registers its per-device signing secret lazily, at its
+# first upload. Re-registering the same uuid upserts — a re-minted secret replaces the old anchor.
+  registerDeviceSecret(
+    uuid: String!
+    secret: String!
+  ): DeviceRegistration!
 
 # freindship management 
   createFriendship(
