@@ -14,6 +14,12 @@ export const DEVICE_SECRET_BYTES = 32
 /** HMAC-SHA256 output length — a shorter/longer value is not an hmac we can compare. */
 const SHA256_BYTES = 32
 
+/**
+ * Ceiling on a forensic hash: through SHA-512. Not cosmetic — the accepted-capture log line echoes
+ * this caller-supplied value, so an unbounded one turns one request into an arbitrarily large write.
+ */
+const MAX_HASH_BYTES = 64
+
 /** Base64 with the padding the app emits; strict, because Buffer.from silently drops bad characters. */
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
 
@@ -101,8 +107,9 @@ export function buildCaptureRecord (input: {
   if (typeof capturedAt !== 'number' || !Number.isInteger(capturedAt)) return null
   if (capturedAt < 0 || capturedAt > MAX_EPOCH_MS) return null
   const hash = typeof photoHash === 'string' ? decodeBase64OrNull(photoHash) : null
-  // The app hashes the file with SHA-256 today; a longer digest stays acceptable because the
-  // server has no bytes to re-hash, so the hash is forensic metadata inside the signed record.
-  if (hash === null || hash.length < SHA256_BYTES) return null
+  // The app hashes the file with SHA-256 today; a longer digest stays acceptable because the server
+  // has no bytes to re-hash, so the hash is forensic metadata inside the signed record — but it stops
+  // at SHA-512, because this value is echoed into the accept log line and must not be caller-sized.
+  if (hash === null || hash.length < SHA256_BYTES || hash.length > MAX_HASH_BYTES) return null
   return { photoId, nonce, capturedAt, photoHash: photoHash as string, type: captureMediaType(input.video) }
 }

@@ -270,7 +270,9 @@ export default async function main (
 
     // Forensic trail for the capture we accepted — which record, and the file hash inside it. Never
     // the secret and never the hmac: those are the trust anchor, and a log line is not where they go.
-    console.log('capture verified', { photoId, uuid, nonce: record.nonce, photoHash: record.photoHash })
+    // The hash goes out truncated: buildCaptureRecord already caps its size, and sixteen base64 chars
+    // still tell one accepted capture from another without letting a caller size our logs.
+    console.log('capture verified', { photoId, uuid, nonce: record.nonce, photoHash: record.photoHash.slice(0, 16) })
 
     await watch(photo.id, uuid)
 
