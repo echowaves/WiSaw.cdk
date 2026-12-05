@@ -67,10 +67,14 @@ Accepted 2026-12-04 on runtime evidence: the mechanism survived a probe that cou
 
 Both inserts are data-modifying CTEs of a single query, so Postgres runs them as one implicit transaction: a conflict on either rolls back both, and a crash mid-write cannot leave a nonce with no photo or a photo with no nonce. An explicit `BEGIN`/`COMMIT` was deliberately not used — the pooled serverless connection has no transaction id to pin, so another concurrent create's statements could land inside an open transaction and be committed by it.
 
-- [`_insertPhotoWithNonce`](../../../lambda-fns/controllers/photos/create.ts#L144) — the whole unit; note `WHERE EXISTS` on the nonce CTE, which is what makes the second insert part of the first's outcome rather than a follow-up.
+- [`_insertPhotoWithNonce`](../../../lambda-fns/controllers/photos/create.ts#L144) — the whole unit. Worth stating precisely: `nonce_recorded` runs whether or not the outer `WHERE EXISTS` passes, because data-modifying CTEs always execute; the guarantee is that a unique violation on **either** CTE aborts the one statement and rolls back both. The `WHERE EXISTS` only decides whether a row is handed back.
+- [Refusal paths](../../../lambda-fns/controllers/photos/create.ts#L219) — added by the formal review, not by the first commit: every rejection now releases pooled backends like the success path does and logs its reason, because after this deploys a refusal is the most common thing this controller does.
+- [Both 23505 branches](../../../lambda-fns/controllers/photos/create.ts#L333) now name the table they mean — a nonce race versus the duplicate-`photoId` idempotency path — instead of the last one catching any unique violation.
 - [Pre-check `_nonceAlreadyRecorded`](../../../lambda-fns/controllers/photos/create.ts#L105) answers early for the common case; the unique key stays the real gate.
 - [`_uniqueViolationOn`](../../../lambda-fns/controllers/photos/create.ts#L131) and its [use in the catch](../../../lambda-fns/controllers/photos/create.ts#L333) — distinguishes a nonce race from today's duplicate-`photoId` idempotency path, which must keep working.
 - [Test for the shape](../../../tests/device-bound-capture.js#L288) — asserts exactly one statement containing both inserts, and no `BEGIN` anywhere.
+
+What this block still does **not** prove: that a real Postgres rolls both CTEs back together. The suite stubs `psql`, so this rests on documented CTE transaction semantics until the operator leg runs it — decided 2026-12-05 to stay out of this repo's suite rather than add a local-Postgres harness.
 
 ## 5 · Replays and honest retries
 
