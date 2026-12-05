@@ -5,15 +5,16 @@
 // statement as the photo row, so a nonce without a photo — or a photo without its nonce — cannot be
 // committed even if the Lambda dies mid-write.
 //
-// Names and types are fixed by the capture contract in the app (src/utils/deviceCredential.js);
-// `nonce` is TEXT rather than Sequelize.UUID because it is an opaque client-generated string, and
-// `createdAt` is epoch milliseconds for cheap expiry maths.
+// Two recorded departures from .github/instructions/db-migrations.instructions.md (see its
+// "Documented exceptions" section): `nonce` is TEXT rather than Sequelize.UUID because the capture
+// contract admits opaque client strings that are not UUIDs, and `createdAt` is epoch milliseconds so
+// expiry maths stays integer. The table name follows the convention.
 
 module.exports = {
   up: async (queryInterface, Sequelize) => {
-    console.log('🔄 Creating capture_nonces table')
+    console.log('🔄 Creating CaptureNonces table')
 
-    await queryInterface.createTable('capture_nonces', {
+    await queryInterface.createTable('CaptureNonces', {
       nonce: {
         type: Sequelize.TEXT,
         primaryKey: true,
@@ -25,12 +26,16 @@ module.exports = {
       },
     })
 
-    console.log('✅ capture_nonces table created')
+    // Backs the recorded follow-up that prunes expired nonces; without it that job is a full scan of
+    // the busiest table this change writes.
+    await queryInterface.addIndex('CaptureNonces', ['createdAt'], { name: 'idx_CaptureNonces_createdAt' })
+
+    console.log('✅ CaptureNonces table created')
   },
 
   down: async (queryInterface, Sequelize) => {
-    console.log('🔄 Dropping capture_nonces table')
-    await queryInterface.dropTable('capture_nonces')
-    console.log('✅ capture_nonces table dropped')
+    console.log('🔄 Dropping CaptureNonces table')
+    await queryInterface.dropTable('CaptureNonces')
+    console.log('✅ CaptureNonces table dropped')
   },
 }

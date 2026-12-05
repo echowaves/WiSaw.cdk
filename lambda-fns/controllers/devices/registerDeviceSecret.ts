@@ -12,6 +12,9 @@ import { decodeDeviceSecret, DEVICE_SECRET_BYTES } from '../../utilities/capture
  */
 export default async function main (uuid: string, secret: string): Promise<{ uuid: string }> {
   assertValidUuid(uuid, 'uuid')
+  // The anchor key is case-folded on the way in and on the way out of createPhoto, so a device that
+  // ever capitalizes its id cannot end up with an anchor it can never satisfy.
+  const deviceId = uuid.toLowerCase()
 
   if (decodeDeviceSecret(secret) === null) {
     throw new Error(`Invalid device secret: expected ${DEVICE_SECRET_BYTES} bytes of base64`)
@@ -20,7 +23,7 @@ export default async function main (uuid: string, secret: string): Promise<{ uui
   await psql.connect()
 
   await psql.query(`
-                    INSERT INTO device_secrets
+                    INSERT INTO "DeviceSecrets"
                       (
                             uuid,
                             secret,
@@ -33,7 +36,7 @@ export default async function main (uuid: string, secret: string): Promise<{ uui
                     ON CONFLICT (uuid) DO UPDATE
                       SET secret = EXCLUDED.secret,
                           "createdAt" = EXCLUDED."createdAt"
-                          `, [uuid, secret, Date.now()])
+                          `, [deviceId, secret, Date.now()])
 
   await psql.clean()
 

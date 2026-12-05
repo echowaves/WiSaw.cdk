@@ -1,7 +1,7 @@
 # Review: device-bound photo capture
 
-Target: commit `145ca00` — "feat(photos): accept an upload only with a capture record its device signed" (12 files, +1084/−32).
-Ticket: [backlog/story-device-bound-photo-capture.md](../../../backlog/story-device-bound-photo-capture.md) · Plan: [its plan file](../../../backlog/story-device-bound-photo-capture-plan.md)
+Target: commit `145ca00` — "feat(photos): accept an upload only with a capture record its device signed" (12 files, +1084/−32), plus the three review follow-ups on top of it — range `9eedbf6..1a3ec33`, 14 files, +1431/−46.
+Ticket: [backlog/story-device-bound-photo-capture.md](../../backlog/story-device-bound-photo-capture.md) · Plan: [its plan file](../../backlog/story-device-bound-photo-capture-plan.md)
 
 Walk it block by block. Say "done" when a block is accepted — nothing is accepted because I finished explaining it. Stop any time to inspect, edit, or run something.
 
@@ -9,8 +9,8 @@ Walk it block by block. Say "done" when a block is accepted — nothing is accep
 
 - [x] **1 · Intent**
 - [x] **2 · Broad strokes**
-- [ ] **3 · The gate: who may write at all** — current block
-- [ ] **4 · One statement for the photo and its nonce**
+- [x] **3 · The gate: who may write at all**
+- [ ] **4 · One statement for the photo and its nonce** — current block
 - [ ] **5 · Replays and honest retries**
 - [ ] **6 · What the app signed vs. what we rebuild**
 - [ ] **7 · Registration that cannot leak the anchor**
@@ -31,29 +31,29 @@ Where this came from: the ticket and plan were written in this repo after the co
 
 The consequence worth holding in mind for every block after this: the app already sends these arguments and will fail against a backend that does not check them, so this change is what unblocks a released client.
 
-Accepted 2026-12-05 after a second opinion; the review's two code fixes and the sharpened threat framing landed in follow-up commit 294b2d3, so the intent quoted above is what now ships.
+Accepted 2026-12-04 after a second opinion; the review's two code fixes and the sharpened threat framing landed in follow-up commit 294b2d3, so the intent quoted above is what now ships.
 
 ## 2 · Broad strokes — accepted
 
 The change is one gate placed in front of an existing write path, plus the two tables and the registration call that make the gate answerable. Five places explain the mechanism:
 
-1. [create.ts `main`](../../../lambda-fns/controllers/photos/create.ts#L187) — the photo create path every upload runs through; verification now happens before anything is written.
-2. [captureRecord.ts](../../../lambda-fns/utilities/captureRecord.ts#L38) — the byte-level contract shared with the app: canonical bytes, HMAC comparison, decoding rules.
-3. [create.ts `_insertPhotoWithNonce`](../../../lambda-fns/controllers/photos/create.ts#L141) — where the photo row and its nonce go out as one unit.
+1. [create.ts `main`](../../../lambda-fns/controllers/photos/create.ts#L214) — the photo create path every upload runs through; verification now happens before anything is written.
+2. [captureRecord.ts](../../../lambda-fns/utilities/captureRecord.ts#L44) — the byte-level contract shared with the app: canonical bytes, HMAC comparison, decoding rules.
+3. [create.ts `_insertPhotoWithNonce`](../../../lambda-fns/controllers/photos/create.ts#L144) — where the photo row and its nonce go out as one unit.
 4. [registerDeviceSecret.ts](../../../lambda-fns/controllers/devices/registerDeviceSecret.ts#L13) — where a device's signing secret becomes the trust anchor.
-5. [tests/device-bound-capture.js](../../../tests/device-bound-capture.js#L73) — the app's own construction, transcribed, used to check our half against theirs.
+5. [tests/device-bound-capture.js](../../../tests/device-bound-capture.js#L68) — the app's own construction, transcribed, used to check our half against theirs.
 
-**What this gate does not gate** — added after a second opinion on this block. The signature reaches the photo row and nothing more. [generateUploadUrl](../../../lambda-fns/controllers/photos/generateUploadUrl.ts#L6) presigns a PUT for any client-chosen key with no capture argument ([schema.graphql:242](../../../graphql/schema.graphql#L242)), and the `.upload` suffix trigger ([buckets.ts:61](../../../lib/resources/buckets.ts#L61)) runs `processUploadedImage` — thumbnails, webp, `Recognitions` rows, SEO sidecars, wave grouping — before any record exists. Inside the signed bytes there is no binding to content or place either: [canonicalCaptureBytes](../../../lambda-fns/utilities/captureRecord.ts#L38) covers `{ photoId, nonce, capturedAt, photoHash, type }`, so `lat`/`lon` are unsigned and `photoHash` is never re-checked against the stored object. And nothing caps volume once a record verifies — free-form nonce, no freshness bound, no throttle. All four are recorded in the ticket's Boundaries and `_bmad-output/deferred-work.md`; none was patched during review, because each needs an app-side signing change or a decision about the offline retry horizon. The schema, resolver and `index.ts` legs this map leans on are Block 8. Accepted 2026-12-05, with the scope paragraph above standing as the correction a second opinion forced: this is a gate on the photo row, and the map is only honest if it says so.
+**What this gate does not gate** — added after a second opinion on this block. The signature reaches the photo row and nothing more. [generateUploadUrl](../../../lambda-fns/controllers/photos/generateUploadUrl.ts#L6) presigns a PUT for any client-chosen key with no capture argument ([schema.graphql:242](../../../graphql/schema.graphql#L242)), and the `.upload` suffix trigger ([buckets.ts:61](../../../lib/resources/buckets.ts#L61)) runs `processUploadedImage` — thumbnails, webp, `Recognitions` rows, SEO sidecars, wave grouping — before any record exists. Inside the signed bytes there is no binding to content or place either: [canonicalCaptureBytes](../../../lambda-fns/utilities/captureRecord.ts#L44) covers `{ photoId, nonce, capturedAt, photoHash, type }`, so `lat`/`lon` are unsigned and `photoHash` is never re-checked against the stored object. And nothing caps volume once a record verifies — free-form nonce, no freshness bound, no throttle. All four are recorded in the ticket's Boundaries and `_bmad-output/deferred-work.md`; none was patched during review, because each needs an app-side signing change or a decision about the offline retry horizon. The schema, resolver and `index.ts` legs this map leans on are Block 8. Accepted 2026-12-04, with the scope paragraph above standing as the correction a second opinion forced: this is a gate on the photo row, and the map is only honest if it says so.
 
-## 3 · The gate: who may write at all
+## 3 · The gate: who may write at all — accepted
 
 Nothing about a client-claimed device id is trusted. The uuid selects a row in `device_secrets`; that row's secret is the only thing that can authorize a write, and a missing row is a rejection rather than a skip — so "no signature required" cannot be reached by claiming a known or empty id.
 
 - [`_lookupDeviceSecret`](../../../lambda-fns/controllers/photos/create.ts#L65) — returns key bytes or null; an unusable stored secret throws with its own reason instead of masquerading as "unregistered".
 - [`_verifyCapture`](../../../lambda-fns/controllers/photos/create.ts#L84) — the only producer of a verified record: missing secret, malformed args, and signature mismatch all throw here, so everything downstream can assume verification happened.
-- [`buildCaptureRecord`](../../../lambda-fns/utilities/captureRecord.ts#L92) — validates what arrived off the wire before any comparison: nonce shape, integer timestamp in range, hash long enough to be a digest.
-- [`verifyCaptureHmac`](../../../lambda-fns/utilities/captureRecord.ts#L75) — Node's RFC 2104 HMAC compared with `timingSafeEqual`; a non-base64 or wrong-length hmac is refused before comparison.
-- [The call site](../../../lambda-fns/controllers/photos/create.ts#L201) — one line, ahead of the abuse check, the geocoder, and every insert.
+- [`buildCaptureRecord`](../../../lambda-fns/utilities/captureRecord.ts#L104) — validates what arrived off the wire before any comparison: nonce shape, integer timestamp in range, hash long enough to be a digest.
+- [`verifyCaptureHmac`](../../../lambda-fns/utilities/captureRecord.ts#L87) — Node's RFC 2104 HMAC compared with `timingSafeEqual`; a non-base64 or wrong-length hmac is refused before comparison.
+- [The call site](../../../lambda-fns/controllers/photos/create.ts#L250) — one line, ahead of the abuse check, the geocoder, and every insert.
 
 **What the gate does and does not prove** — added after a runtime probe of this block (a fresh agent driving the controller with a stubbed DB, hostile inputs through the real util). The mechanism held under attack: no `uuid` shape reaches an insert (`assertValidUuid` refuses quotes, whitespace and SQL-ish text; an uppercase uuid is a *separate* anchor row, not a collision), every hostile wire value was refused (`1733000000000.5`, `1e21`, `NaN`/`±Infinity`, string-typed numbers, timestamps past the ceiling), twenty malformed hmacs returned false without ever reaching `timingSafeEqual`, and a malformed stored anchor refuses cleanly instead of signing with a wrong-length key. For a caller whose record never verified, the statement log is exactly: connect → `SELECT secret FROM device_secrets` → nothing written.
 
@@ -61,40 +61,42 @@ What it proves is narrower than that sentence suggests. The probe overwrote a vi
 
 Two consequences of that run were fixed here rather than deferred, because we authored both: `capturePhotoHash` now has an upper bound through SHA-512 ([MAX_HASH_BYTES](../../../lambda-fns/utilities/captureRecord.ts)) and the [accept log line](../../../lambda-fns/controllers/photos/create.ts) truncates it — before this, a 200 KB hash was accepted and echoed whole, turning one request into a 273 KB log write. Separately, product decided on 2026-12-04 that `deletePhoto`'s missing ownership check is acceptable (anyone may mark any photo deleted; the delete is reversible), so this gate stands alone as the only device-scoped write in the mutation set. Recorded in `_bmad-output/deferred-work.md`, not re-litigated.
 
+Accepted 2026-12-04 on runtime evidence: the mechanism survived a probe that could not break it, and the two things the probe did expose were ours and are now bounded.
+
 ## 4 · One statement for the photo and its nonce
 
 Both inserts are data-modifying CTEs of a single query, so Postgres runs them as one implicit transaction: a conflict on either rolls back both, and a crash mid-write cannot leave a nonce with no photo or a photo with no nonce. An explicit `BEGIN`/`COMMIT` was deliberately not used — the pooled serverless connection has no transaction id to pin, so another concurrent create's statements could land inside an open transaction and be committed by it.
 
-- [`_insertPhotoWithNonce`](../../../lambda-fns/controllers/photos/create.ts#L141) — the whole unit; note `WHERE EXISTS` on the nonce CTE, which is what makes the second insert part of the first's outcome rather than a follow-up.
+- [`_insertPhotoWithNonce`](../../../lambda-fns/controllers/photos/create.ts#L144) — the whole unit; note `WHERE EXISTS` on the nonce CTE, which is what makes the second insert part of the first's outcome rather than a follow-up.
 - [Pre-check `_nonceAlreadyRecorded`](../../../lambda-fns/controllers/photos/create.ts#L105) answers early for the common case; the unique key stays the real gate.
-- [`_uniqueViolationOn`](../../../lambda-fns/controllers/photos/create.ts#L128) and its [use in the catch](../../../lambda-fns/controllers/photos/create.ts#L279) — distinguishes a nonce race from today's duplicate-`photoId` idempotency path, which must keep working.
-- [Test for the shape](../../../tests/device-bound-capture.js#L258) — asserts exactly one statement containing both inserts, and no `BEGIN` anywhere.
+- [`_uniqueViolationOn`](../../../lambda-fns/controllers/photos/create.ts#L131) and its [use in the catch](../../../lambda-fns/controllers/photos/create.ts#L333) — distinguishes a nonce race from today's duplicate-`photoId` idempotency path, which must keep working.
+- [Test for the shape](../../../tests/device-bound-capture.js#L288) — asserts exactly one statement containing both inserts, and no `BEGIN` anywhere.
 
 ## 5 · Replays and honest retries
 
 A nonce can buy exactly one photo row. But a verified record whose nonce is already recorded has one innocent explanation: the client sent it, the write committed, and the response was lost. That case must return the photo or the app's upload queue never drains; anything else wearing the same record is a replay.
 
 - [`_replayedPhoto`](../../../lambda-fns/controllers/photos/create.ts#L116) — hands back the row only when that photo belongs to the same device, and throws otherwise.
-- [Three call sites](../../../lambda-fns/controllers/photos/create.ts#L204): early pre-check, a statement that committed without producing a row, and the nonce-race catch — all three land in the same verdict.
-- [Retry test](../../../tests/device-bound-capture.js#L316) and [replay test](../../../tests/device-bound-capture.js#L294) pin both outcomes; the second asserts nothing was written.
+- [Four call sites](../../../lambda-fns/controllers/photos/create.ts#L253): early pre-check, a statement that committed without producing a row, the nonce-race catch, and the duplicate-`photoId` path — all four land in the same verdict, and since the formal review none of them will hand back a soft-deleted row.
+- [Retry test](../../../tests/device-bound-capture.js#L349) and [replay test](../../../tests/device-bound-capture.js#L343) pin both outcomes; the second asserts nothing was written.
 
 ## 6 · What the app signed vs. what we rebuild
 
 The two halves have to agree byte for byte, so this side never derives the signed text from caller key order or a lenient decoder: fixed key order in an object literal, `capturedAt` as a JSON number, and base64 that must re-encode identically to be accepted.
 
-- [`canonicalCaptureBytes`](../../../lambda-fns/utilities/captureRecord.ts#L38) — the contract, with [media type folding](../../../lambda-fns/utilities/captureRecord.ts#L44) from the `video` flag exactly as the app does.
-- [Strict base64 rule](../../../lambda-fns/utilities/captureRecord.ts#L18) and its [re-encode check](../../../lambda-fns/utilities/captureRecord.ts#L49) — Node's decoder silently drops bad characters; a secret or hmac that does not round-trip is refused.
-- [Nonce and timestamp bounds](../../../lambda-fns/utilities/captureRecord.ts#L21) — narrow enough to reject garbage, wide enough not to depend on the app's current uuid-v4 choice.
-- [The app's own half, transcribed in the test](../../../tests/device-bound-capture.js#L73) — canonical text built by string template and HMAC assembled from ipad/opad by hand, plus an RFC 4231 vector, so a passing suite is not merely our implementation agreeing with itself.
+- [`canonicalCaptureBytes`](../../../lambda-fns/utilities/captureRecord.ts#L44) — the contract, with [media type folding](../../../lambda-fns/utilities/captureRecord.ts#L50) from the `video` flag exactly as the app does.
+- [Strict base64 rule](../../../lambda-fns/utilities/captureRecord.ts#L24) and its [re-encode check](../../../lambda-fns/utilities/captureRecord.ts#L58) — Node's decoder silently drops bad characters; a secret or hmac that does not round-trip is refused.
+- [Nonce and timestamp bounds](../../../lambda-fns/utilities/captureRecord.ts#L27) — narrow enough to reject garbage, wide enough not to depend on the app's current uuid-v4 choice.
+- [The app's own half, transcribed in the test](../../../tests/device-bound-capture.js#L68) — canonical text built by string template and HMAC assembled from ipad/opad by hand, plus an RFC 4231 vector, so a passing suite is not merely our implementation agreeing with itself.
 
 ## 7 · Registration that cannot leak the anchor
 
 The secret arrives once, in clear, over AppSync, and is never asked for again — so the shape of this call matters more than its logic.
 
 - [`registerDeviceSecret`](../../../lambda-fns/controllers/devices/registerDeviceSecret.ts#L13) — validates the secret's shape before touching the database, and returns only `{ uuid }`.
-- [The upsert](../../../lambda-fns/controllers/devices/registerDeviceSecret.ts#L33) — re-registering replaces the anchor, which is what lets a wiped-and-restored device recover without an operator step.
+- [The upsert](../../../lambda-fns/controllers/devices/registerDeviceSecret.ts#L26) — re-registering replaces the anchor, which is what lets a wiped-and-restored device recover without an operator step.
 - [`DeviceRegistration`](../../../graphql/schema.graphql#L47) — a return type with no secret field, so nothing can echo it back by accident.
-- [The one log line in the create path](../../../lambda-fns/controllers/photos/create.ts#L271) — records which record was accepted and its file hash for forensics; never the secret, never the signature.
+- [The one log line in the create path](../../../lambda-fns/controllers/photos/create.ts#L325) — records which record was accepted and its file hash for forensics; never the secret, never the signature.
 
 ## 8 · Wiring, and arguments that are now required
 
@@ -107,7 +109,7 @@ Four files must agree for a GraphQL operation to exist at all in this repo; the 
 ## 9 · Periphery: tests, migrations, records
 
 - [Two migrations](../../../migrations/20261204120000-create-device-secrets.js) and [their sibling](../../../migrations/20261204120001-create-capture-nonces.js) — table names, TEXT keys and epoch-millisecond timestamps follow the capture contract rather than this repo's PascalCase/UUID defaults; both reverse cleanly.
-- [tests/device-bound-capture.js](../../../tests/device-bound-capture.js) — 21 cases: byte contract, every refusal asserting no insert reached the database, success asserting one statement with both writes.
-- [Deferred work](../../../deferred-work.md) — nonce retention, device revocation, and Option B attestation parked with reasons.
+- [tests/device-bound-capture.js](../../../tests/device-bound-capture.js) — 44 cases: byte contract, every refusal asserting no insert reached the database, success asserting one statement with both writes.
+- [Deferred work](../../deferred-work.md) — nonce retention, device revocation, and Option B attestation parked with reasons.
 
 Not verified in this repo, by policy and capability: no migration was run against a live database and nothing was deployed, so the single-statement atomicity rests on documented CTE semantics rather than an observed rollback. That is the live leg of the ticket's criterion 8.

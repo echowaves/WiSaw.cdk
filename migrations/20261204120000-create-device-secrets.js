@@ -6,16 +6,16 @@
 // signed capture record, so a caller that does not hold the registered secret cannot create photos
 // as someone else's device.
 //
-// Deliberately off the repo defaults: the table and column names are fixed by the capture contract
-// in the app (src/utils/deviceCredential.js), `uuid` is TEXT rather than Sequelize.UUID because it
-// is an opaque client-generated device id, and `createdAt` is epoch milliseconds so expiry maths
-// never has to parse a date string.
+// Two recorded departures from .github/instructions/db-migrations.instructions.md (see the
+// "Documented exceptions" section there): `uuid` is TEXT rather than Sequelize.UUID because it is an
+// opaque client-generated device id, and `createdAt` is epoch milliseconds so the capture window can
+// be compared in exact integer ms. The table name follows the convention.
 
 module.exports = {
   up: async (queryInterface, Sequelize) => {
-    console.log('🔄 Creating device_secrets table')
+    console.log('🔄 Creating DeviceSecrets table')
 
-    await queryInterface.createTable('device_secrets', {
+    await queryInterface.createTable('DeviceSecrets', {
       uuid: {
         type: Sequelize.TEXT,
         primaryKey: true,
@@ -31,12 +31,19 @@ module.exports = {
       },
     })
 
-    console.log('✅ device_secrets table created')
+    console.log('✅ DeviceSecrets table created')
   },
 
+  // ROLLBACK HAZARD — read before running `npm run db:migrate:undo`. This table holds the only copy
+  // of every device's signing anchor, and the app will not re-register while its locally stored secret
+  // fingerprint still matches (WiSaw/src/utils/deviceCredential.js, ensureDeviceSecretRegistered). So
+  // undoing this migration leaves every installed device uploading against a secret the server no
+  // longer has: every createPhoto rejects as "Unregistered device" until each device is reinstalled.
+  // Recovery path if it happens anyway: force a fresh registration on the device (clear its stored
+  // credential) or restore the table from a backup taken before the undo.
   down: async (queryInterface, Sequelize) => {
-    console.log('🔄 Dropping device_secrets table')
-    await queryInterface.dropTable('device_secrets')
-    console.log('✅ device_secrets table dropped')
+    console.log('🔄 Dropping DeviceSecrets table — installed devices will need re-registration')
+    await queryInterface.dropTable('DeviceSecrets')
+    console.log('✅ DeviceSecrets table dropped')
   },
 }

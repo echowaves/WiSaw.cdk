@@ -45,6 +45,7 @@ const { canonicalCaptureBytes, verifyCaptureHmac, buildCaptureRecord } = require
 
 const PHOTO_ID = '3f2a7c1d-9b4e-4a56-8d2f-1c3b5a7e9d01'
 const DEVICE_UUID = '8f2a1111-2222-4333-8444-555566667777'
+const OTHER_PHOTO = '1d0e9c8b-7a6f-4554-9321-0fedcba98765'
 const OTHER_DEVICE = '7a1b2222-3333-4444-9555-666677778888'
 const NONCE = 'b1e0c9d4-5a6f-4b7c-8d9e-0f1a2b3c4d5e'
 const CAPTURED_AT = 1733000000000
@@ -116,7 +117,7 @@ function photoRow (overrides = {}) {
 
 /** Photo row and its nonce in one statement — the shape createPhoto must use. */
 const isAtomicInsert = (statement) =>
-  /INSERT INTO "Photos"/i.test(statement) && /INTO capture_nonces/i.test(statement)
+  /INSERT INTO "Photos"/i.test(statement) && /INTO "CaptureNonces"/i.test(statement)
 
 /** Fails when the promise resolves; otherwise asserts on the rejection message. No plugin needed. */
 async function expectRejection (promise, pattern) {
@@ -245,10 +246,10 @@ describe('createPhoto — device-bound verification', () => {
     patch(psql, 'clean', async () => {})
     patch(psql, 'query', async (statement, params) => {
       sql.push({ statement, params })
-      if (/FROM device_secrets/i.test(statement)) {
+      if (/FROM "DeviceSecrets"/i.test(statement)) {
         return { rows: opts.secret === null ? [] : [{ secret: opts.secret ?? SECRET_B64 }] }
       }
-      if (/FROM capture_nonces/i.test(statement)) {
+      if (/FROM "CaptureNonces"/i.test(statement)) {
         return { rows: opts.nonceSeen === true ? [{ '?column?': 1 }] : [] }
       }
       if (/INSERT INTO "Photos"/i.test(statement)) {
@@ -260,6 +261,8 @@ describe('createPhoto — device-bound verification', () => {
         // Honour the ownership filter, so a test can tell "a row with that id exists" apart from
         // "that row belongs to the caller".
         if (/"uuid" = \$2/i.test(statement) && opts.existingPhoto.uuid !== params[1]) return { rows: [] }
+        // Honour the soft-delete filter too, so "deleted row is not a fresh success" is provable.
+        if (/"active" = true/i.test(statement) && opts.existingPhoto.active === false) return { rows: [] }
         return { rows: [opts.existingPhoto] }
       }
       if (/COUNT\(\*\)/i.test(statement)) return { rows: [{ count: opts.abuseCount ?? '0' }] }
@@ -275,7 +278,7 @@ describe('createPhoto — device-bound verification', () => {
   }
 
   const wroteAnything = (sql) =>
-    sql.some(({ statement }) => /INSERT INTO "Photos"/i.test(statement) || /INTO capture_nonces/i.test(statement))
+    sql.some(({ statement }) => /INSERT INTO "Photos"/i.test(statement) || /INTO "CaptureNonces"/i.test(statement))
 
   afterEach(() => {
     for (const restore of restores) restore()
@@ -370,6 +373,9 @@ describe('createPhoto — device-bound verification', () => {
     const sql = stubPsql({ insertError: conflict, existingPhoto: photoRow() })
     const photo = await createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign())
     expect(photo.id).to.equal(PHOTO_ID)
+    // Served from the row that already exists — no second write, and the recovery read is the one
+    // that checks ownership and liveness.
+    expect(sql.filter(({ statement }) => /INSERT/i.test(statement))).to.have.lengthOf(1)
   })
 
   it('refuses a duplicate photoId owned by another device instead of handing over its row', async () => {
@@ -423,7 +429,8 @@ describe('createPhoto — device-bound verification', () => {
     patch(console, 'log', (...args) => { logs.push(args) })
 
     const biggest = Buffer.alloc(64, 11).toString('base64')
-    const photo = await createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign({ photoHash: biggest }))
+    const signed = sign({ photoHash: biggest })
+    const photo = await createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, signed)
 
     expect(photo.id).to.equal(PHOTO_ID)
     const entry = logs.find((args) => args[0] === 'capture verified')
@@ -431,7 +438,92 @@ describe('createPhoto — device-bound verification', () => {
     expect(entry, 'the accept path must log the capture it verified').to.not.equal(undefined)
     expect(entry[1].photoHash).to.have.lengthOf(16)
     expect(line).to.not.include(biggest)
+    // Criterion 7: no log line may carry the trust anchor or its signature.
+    expect(line).to.not.include(SECRET_B64)
+    expect(line).to.not.include(signed.hmac)
     expect(line.length).to.be.below(400)
+  })
+
+  it('refuses a replay whose photo row was soft-deleted instead of calling it a fresh success', async () => {
+    const sql = stubPsql({ nonceSeen: true, existingPhoto: photoRow({ active: false }) })
+    await expectRejection(createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign()), /already used/)
+    expect(wroteAnything(sql)).to.equal(false)
+    const read = sql.find(({ statement }) => /FROM "Photos"/i.test(statement))
+    expect(read.statement, 'the replay read must exclude soft-deleted rows').to.match(/"active"\s*=\s*true/i)
+  })
+
+  it('anchors the lookup on a case-folded device id', async () => {
+    const sql = stubPsql()
+    await createPhoto(PHOTO_ID, DEVICE_UUID.toUpperCase(), 34.05, -118.25, false, sign())
+    const lookup = sql.find(({ statement }) => /FROM "DeviceSecrets"/i.test(statement))
+    expect(lookup.params[0], 'casing drift must not orphan a registered anchor').to.equal(DEVICE_UUID)
+    // Photos.uuid is the idempotency key and keeps whatever the client sent.
+    const insert = sql.find(({ statement }) => /INSERT INTO "Photos"/i.test(statement))
+    expect(insert.params).to.include(DEVICE_UUID.toUpperCase())
+  })
+
+  it('says why it refused, and never in the shape of a secret', async () => {
+    const sql = stubPsql({ secret: null })
+    const warns = []
+    patch(console, 'warn', (...args) => { warns.push(args) })
+    await expectRejection(createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign()), /Unregistered device/)
+
+    const entry = warns.find((args) => args[0] === 'capture rejected')
+    expect(entry, 'a refusal has to be visible in the logs').to.not.equal(undefined)
+    expect(entry[1]).to.deep.include({ photoId: PHOTO_ID, uuid: DEVICE_UUID })
+    expect(entry[1].reason).to.match(/Unregistered device/)
+    const line = JSON.stringify(entry)
+    expect(line).to.not.include(SECRET_B64)
+    expect(line).to.not.include(sign().hmac)
+    expect(wroteAnything(sql)).to.equal(false)
+  })
+
+  it('releases pooled backends on a refusal, not only on success', async () => {
+    const sql = stubPsql({ secret: null })
+    let cleans = 0
+    patch(psql, 'clean', async () => { cleans++ })
+    await expectRejection(createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign()), /Unregistered device/)
+    // clean() is what sheds excess backends under utilization pressure, and refusals are the dominant
+    // post-deploy path — skipping it there is how a rollout turns into connection exhaustion.
+    expect(cleans).to.be.above(0)
+    expect(wroteAnything(sql)).to.equal(false)
+  })
+
+  it('verifies the record before any abuse read or billed geocode', async () => {
+    let geoCalls = 0
+    patch(GeoPlacesClient.prototype, 'send', async function () {
+      geoCalls++
+      return { ResultItems: [] }
+    })
+    const sql = stubPsql()
+    await expectRejection(
+      createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, Object.assign(sign(), { hmac: Buffer.alloc(32, 4).toString('base64') })),
+      /signature mismatch/
+    )
+    expect(sql[0].statement, 'the anchor lookup must be the first thing that runs').to.match(/FROM "DeviceSecrets"/)
+    expect(sql.some(({ statement }) => /COUNT\(\*\)/i.test(statement))).to.equal(false)
+    expect(geoCalls, 'an unverified caller must not spend money').to.equal(0)
+  })
+
+  it('rejects a record whose photoId or file hash does not match this upload', async () => {
+    const a = stubPsql()
+    await expectRejection(createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign({ photoId: OTHER_PHOTO })), /signature mismatch/)
+
+    // Signed over one file's hash, uploaded as another: the hash is forensic metadata inside the
+    // signature, so swapping it invalidates the record even though nothing re-hashes the bytes.
+    const b = stubPsql()
+    await expectRejection(
+      createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, Object.assign(sign(), { photoHash: Buffer.alloc(32, 5).toString('base64') })),
+      /signature mismatch/
+    )
+    expect(wroteAnything(a)).to.equal(false)
+    expect(wroteAnything(b)).to.equal(false)
+  })
+
+  it('returns the full Photo shape rather than a silently partial row', async () => {
+    stubPsql()
+    const photo = await createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign())
+    expect(Object.keys(photo).sort()).to.deep.equal(Object.keys(photoRow()).sort())
   })
 
   it('never sends the secret or the hmac anywhere but the signature check', async () => {
@@ -473,10 +565,17 @@ describe('registerDeviceSecret', () => {
 
     expect(result).to.deep.equal({ uuid: DEVICE_UUID })
     expect(sql).to.have.lengthOf(1)
-    expect(sql[0].statement).to.match(/INSERT INTO device_secrets/i)
+    expect(sql[0].statement).to.match(/INSERT INTO "DeviceSecrets"/i)
     expect(sql[0].statement).to.match(/ON CONFLICT \(uuid\) DO UPDATE/i)
     expect(sql[0].params.slice(0, 2)).to.deep.equal([DEVICE_UUID, SECRET_B64])
     expect(sql[0].params[2]).to.be.a('number')
+  })
+
+  it('stores the anchor under a case-folded device id', async () => {
+    const sql = stubPsql()
+    await registerDeviceSecret(DEVICE_UUID.toUpperCase(), SECRET_B64)
+    expect(sql).to.have.lengthOf(1)
+    expect(sql[0].params[0]).to.equal(DEVICE_UUID)
   })
 
   it('rejects a malformed uuid or a secret that is not 32 bytes of base64, before touching the DB', async () => {
@@ -485,5 +584,83 @@ describe('registerDeviceSecret', () => {
     await expectRejection(registerDeviceSecret(DEVICE_UUID, 'not base64!!'), /Invalid device secret/)
     await expectRejection(registerDeviceSecret(DEVICE_UUID, Buffer.alloc(16, 7).toString('base64')), /Invalid device secret/)
     expect(sql).to.have.lengthOf(0)
+  })
+})
+
+describe('capture record — capture arg validation', () => {
+  const base = { photoId: PHOTO_ID, nonce: NONCE, capturedAt: CAPTURED_AT, photoHash: PHOTO_HASH, video: false }
+  const ok = (over) => buildCaptureRecord(Object.assign({}, base, over))
+
+  it('accepts the record the app actually sends', () => {
+    expect(ok({})).to.deep.include({ nonce: NONCE, capturedAt: CAPTURED_AT, type: 'image' })
+    expect(ok({ video: true }).type).to.equal('video')
+  })
+
+  it('refuses a capturedAt that is not an integer epoch ms inside the plausible window', () => {
+    for (const bad of [undefined, null, '1733000000000', 1733000000.5, NaN, -1, 4102444800001]) {
+      expect(ok({ capturedAt: bad }), `accepted capturedAt ${String(bad)}`).to.equal(null)
+    }
+  })
+
+  it('refuses a nonce that is not plausibly a nonce', () => {
+    for (const bad of [undefined, null, 42, '', 'short', 'has space', 'not*base64url', 'x'.repeat(129)]) {
+      expect(ok({ nonce: bad }), `accepted nonce ${String(bad)}`).to.equal(null)
+    }
+    expect(ok({ nonce: 'a-b_C-9_01234567' })).to.not.equal(null)
+  })
+
+  it('refuses a photo hash that is not base64, or is longer than its declared ceiling', () => {
+    for (const bad of [undefined, null, 'zzz!!', Buffer.alloc(31, 2).toString('base64'), Buffer.alloc(65, 2).toString('base64')]) {
+      expect(ok({ photoHash: bad }), `accepted photoHash ${String(bad)}`).to.equal(null)
+    }
+    // The ceiling is enforced on the text too, so an over-sized value never reaches the decoder.
+    expect(ok({ photoHash: 'A'.repeat(5000) })).to.equal(null)
+  })
+})
+
+describe('wiring — schema → dispatcher → resolver', () => {
+  const fs = require('fs')
+  const read = (rel) => fs.readFileSync(path.resolve(__dirname, '..', rel), 'utf8')
+  const schema = read('graphql/schema.graphql')
+  const dispatcher = read('lambda-fns/index.ts')
+  const resolvers = read('lib/resources/resolvers.ts')
+
+  /** The argument list a Mutation field declares in the schema. */
+  function mutationArgs (field) {
+    const found = new RegExp(field + '\\s*\\(([^)]*)\\)').exec(schema)
+    expect(found, `${field} must be declared in graphql/schema.graphql`).to.not.equal(null)
+    return found[1]
+  }
+
+  it('declares the four capture args on createPhoto as required', () => {
+    const args = mutationArgs('createPhoto')
+    for (const decl of ['captureNonce: String!', 'captureCapturedAt: Float!', 'capturePhotoHash: String!', 'captureHmac: String!']) {
+      expect(args, `missing ${decl}`).to.include(decl)
+    }
+  })
+
+  it('maps every capture arg the schema declares into the controller record', () => {
+    const block = /createPhoto:\s*\{[\s\S]*?\n {2}\},/.exec(dispatcher)
+    expect(block, 'createPhoto must stay registered in the dispatcher').to.not.equal(null)
+    for (const pair of ['nonce: args.captureNonce', 'capturedAt: args.captureCapturedAt', 'photoHash: args.capturePhotoHash', 'hmac: args.captureHmac']) {
+      expect(block[0], `dispatcher must map ${pair}`).to.include(pair)
+    }
+  })
+
+  it('registers both new mutations with AppSync', () => {
+    for (const field of ['createPhoto', 'registerDeviceSecret']) {
+      expect(resolvers, `${field} missing from lib/resources/resolvers.ts`)
+        .to.match(new RegExp(`typeName:\\s*'Mutation',\\s*fieldName:\\s*'${field}'`))
+    }
+  })
+
+  it('declares registerDeviceSecret with the args the app sends and a uuid-only payload', () => {
+    const args = mutationArgs('registerDeviceSecret')
+    expect(args).to.include('uuid: String!')
+    expect(args).to.include('secret: String!')
+    const returns = /registerDeviceSecret\s*\([^)]*\)\s*:\s*(\w+)/.exec(schema)
+    expect(returns[1]).to.equal('DeviceRegistration')
+    expect(schema).to.match(/type DeviceRegistration\s*\{[^}]*uuid:\s*String!/)
+    expect(schema).to.not.match(/type DeviceRegistration\s*\{[^}]*secret/)
   })
 })

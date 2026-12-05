@@ -73,3 +73,39 @@ Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-04T22:01:57-
 - Action: Second opinion at Block 3 by a probe agent with runtime evidence. Gate held (uuid shapes, wire values, hmac robustness, malformed anchors, no pre-verification writes); takeover reproduced end to end; presign reaches SEO sidecar keys.
 - Fixed here because self-authored: `MAX_HASH_BYTES` ceiling on `capturePhotoHash` and truncated hash in the accept log line. Three new tests; all three fail against stashed pre-fix sources. File 28 passing; full suite 457 passing / 6 failing (baseline); tsc clean; ts-standard findings unchanged at 13.
 - Recorded not coded: presign entry sharpened to name sidecar/SEO poisoning; new DECLINED entry for `deletePhoto`'s missing ownership check per user decision 2026-12-04. Block 3 stays open pending acceptance.
+
+## 9 — Block 3 accepted; 1a3ec33 committed; Block 4 current
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-04T22:09:44-05:00
+
+- Action: User accepted Block 3 · The gate. Committed 1a3ec33 (hash ceiling + truncated log line + records from that review); tree clean; stack on main is 145ca00, 294b2d3, 584b263, 1a3ec33, nothing pushed.
+- Result: Suite at last run: 457 passing / 6 failing (documented baseline); three of the new cases verified to fail against stashed pre-fix sources.
+- Next: Block 4 · One statement for the photo and its nonce now current; Formal review proposed there as the next move. Migrations and deploys remain operator steps.
+
+## 10 — Block 4 · Formal review invoked; findings triaged
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T08:15:11-05:00
+
+- Action: Formal review invoked (bmad-code-review, full mode) on range 9eedbf6..1a3ec33 — four lenses in parallel over diff + claims.
+- Result: 32 raw findings triaged by hand against source; 1 rejected as false (psql.clean() does not release our pooled connection: it kills surplus backends); grouped to 23.
+
+## 11 — Formal review routing and user decisions
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T08:15:11-05:00
+
+- Decisions (5 decision-needed items resolved): rollback stays DROP with a documented hazard; tables renamed DeviceSecrets/CaptureNonces with written TEXT-PK + epoch-ms exceptions in the migration instructions; recovery reads filter "active" = true; device ids case-folded at register and lookup; nonces createdAt index added pre-deploy.
+- Open: Verification against a real Postgres deferred to the operator leg.
+
+## 12 — Patch round applied; records re-synced
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T08:15:11-05:00
+
+- Applied: Refusal logging (reason only, never secret/hmac), psql.clean() on rejection paths, 23505 branches scoped by table, base64 length guard before decode, rollback runbook in the plan, records re-synced (anchors, links, dates, counts). tests/device-bound-capture.js now 44 cases; the four behaviour cases fail against pre-fix sources.
+- Also: Narrative anchors/links/dates corrected in place — three intra-_bmad-output links were one level too high; thirteen 2026-12-05 dates were a date that had not happened.
+
+## 13 — Correction to entry 12's dating note
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T08:18:17-05:00
+
+- Correction: Entry 12's "thirteen 2026-12-05 dates were a date that had not happened" line was itself wrong — the session crossed midnight; it is now 2026-12-05.
+- Correct dating now recorded: walkthrough second/third review rounds and their commits (294b2d3, 584b263, 1a3ec33) are 2026-12-04; the formal code review, its five user decisions and the patch round are 2026-12-05. The log's own timestamps were already correct.

@@ -51,8 +51,14 @@ export function captureMediaType (video: unknown): string {
   return video === true ? 'video' : 'image'
 }
 
+/** Padded base64 text length that encodes exactly `bytes` bytes. */
+const base64LenFor = (bytes: number): number => Math.ceil(bytes / 3) * 4
+
 /** Strict base64 → bytes. Lenient decoders silently drop bad characters, so re-encode to confirm. */
-function decodeBase64OrNull (value: string): Buffer | null {
+function decodeBase64OrNull (value: string, maxBytes: number = Number.POSITIVE_INFINITY): Buffer | null {
+  // Length first: the regex and the decode below both cost proportionally to the input, and every
+  // caller here passes a value that came off the wire.
+  if (value.length > base64LenFor(maxBytes)) return null
   if (!BASE64_RE.test(value)) return null
   const decoded = Buffer.from(value, 'base64')
   if (decoded.toString('base64') !== value) return null
@@ -68,7 +74,7 @@ export function isBase64 (value: unknown): boolean {
 /** The registered device secret as HMAC key bytes, or null when it is not our secret format. */
 export function decodeDeviceSecret (secretB64: unknown): Buffer | null {
   if (typeof secretB64 !== 'string') return null
-  const decoded = decodeBase64OrNull(secretB64)
+  const decoded = decodeBase64OrNull(secretB64, DEVICE_SECRET_BYTES)
   if (decoded === null || decoded.length !== DEVICE_SECRET_BYTES) return null
   return decoded
 }
@@ -83,7 +89,7 @@ export function verifyCaptureHmac (params: {
   canonical: string
   hmacB64: unknown
 }): boolean {
-  const supplied = typeof params.hmacB64 === 'string' ? decodeBase64OrNull(params.hmacB64) : null
+  const supplied = typeof params.hmacB64 === 'string' ? decodeBase64OrNull(params.hmacB64, SHA256_BYTES) : null
   if (supplied === null || supplied.length !== SHA256_BYTES) return false
   const computed = createHmac('sha256', params.secret).update(params.canonical, 'utf8').digest()
   return timingSafeEqual(computed, supplied)
@@ -106,7 +112,7 @@ export function buildCaptureRecord (input: {
   if (typeof nonce !== 'string' || !NONCE_RE.test(nonce)) return null
   if (typeof capturedAt !== 'number' || !Number.isInteger(capturedAt)) return null
   if (capturedAt < 0 || capturedAt > MAX_EPOCH_MS) return null
-  const hash = typeof photoHash === 'string' ? decodeBase64OrNull(photoHash) : null
+  const hash = typeof photoHash === 'string' ? decodeBase64OrNull(photoHash, MAX_HASH_BYTES) : null
   // The app hashes the file with SHA-256 today; a longer digest stays acceptable because the server
   // has no bytes to re-hash, so the hash is forensic metadata inside the signed record — but it stops
   // at SHA-512, because this value is echoed into the accept log line and must not be caller-sized.
