@@ -143,10 +143,12 @@ Four files must agree for a GraphQL operation to exist at all in this repo; the 
 
 Accepted 2026-12-05, with one limit named: these cases prove the repo's four files agree; that the *deployed* schema carries the required args is a live-stack check. An old build getting a validation error on every upload is Option A working, not a defect.
 
-## 9 · Periphery: tests, migrations, records
+## 9 · Periphery: tests, migrations, records — accepted
 
 - [Two migrations](../../../migrations/20261204120000-create-device-secrets.js) and [their sibling](../../../migrations/20261204120001-create-capture-nonces.js) — the tables are `DeviceSecrets` and `CaptureNonces`, so their names DO follow this repo's PascalCase-plural rule (renamed during the review's patch round). What stays off the defaults are the two things the contract actually forces: TEXT keys (Postgres' `uuid` type rejects valid nonces, which `NONCE_RE` admits as non-UUID strings) and BIGINT epoch-millisecond timestamps, because the window is compared in exact integers. Both departures now live in `.github/instructions/db-migrations.instructions.md` under **Documented exceptions** rather than in a migration comment, so nobody 'corrects' them blind. `CaptureNonces` carries `idx_CaptureNonces_createdAt` for the recorded pruning follow-up. Both reverse — but undoing the first strands every installed device, and the review's decision was to keep the plain `DROP TABLE` and document it: the hazard is stated in its `down()` and the plan's Rollback section carries the dump-first procedure.
 - [tests/device-bound-capture.js](../../../tests/device-bound-capture.js) — 48 cases: byte contract, every refusal asserting no insert reached the database, success asserting one statement with both writes, plus the wiring cases and the replay verdict in each of its three Postgres error shapes. Seven of them were re-run against pre-fix sources and fail there, so they pin behaviour rather than restate it.
 - [Deferred work](../../deferred-work.md) — nonce retention, device revocation, and Option B attestation parked with reasons, plus the formal review's five deferred findings and the base64 strictness asymmetry noted at Block 6.
 
 Not verified in this repo, by policy and capability: no migration was run against a live database and nothing was deployed, so the single-statement atomicity rests on documented CTE semantics rather than an observed rollback. That is the live leg of the ticket's criterion 8.
+
+Accepted 2026-12-05. With this block, all nine are accepted. The walkthrough's remaining work is entirely the operator leg: migrations per environment, the name checks, the deploy, and the live create/replay/refusal run. Nothing here was pushed or deployed by this session.
