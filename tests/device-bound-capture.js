@@ -354,15 +354,75 @@ describe('createPhoto — device-bound verification', () => {
   })
 
   it('treats a nonce unique violation from a concurrent copy as the same replay', async () => {
-    const conflict = Object.assign(new Error('duplicate key value violates unique constraint "capture_nonces_pkey"'), {
+    // The name Postgres actually generates for the CaptureNonces primary key — an earlier fixture used
+    // the snake_case table name and so passed while production code classified nothing.
+    const conflict = Object.assign(new Error('duplicate key value violates unique constraint "CaptureNonces_pkey"'), {
       code: '23505',
-      constraint: 'capture_nonces_pkey'
+      constraint: 'CaptureNonces_pkey'
     })
     const sql = stubPsql({ insertError: conflict, existingPhoto: photoRow() })
     const photo = await createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign())
     expect(photo.id).to.equal(PHOTO_ID)
     // The failing statement is the only write attempted, and it rolled back as one unit.
     expect(sql.filter(({ statement }) => /INSERT/i.test(statement))).to.have.lengthOf(1)
+  })
+
+  it('keeps the refusal reason when releasing the connection fails', async () => {
+    stubPsql({ nonceSeen: true })
+    patch(psql, 'clean', async () => { throw new Error('backend shutdown') })
+    const errors = []
+    patch(console, 'error', (...args) => { errors.push(args) })
+    // The reason someone needs is the capture verdict; a cleanup failure is reported alongside it, never
+    // in place of it.
+    await expectRejection(createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign()), /already used/)
+    expect(errors.some((args) => args[0] === 'connection cleanup failed')).to.equal(true)
+  })
+
+  it('classifies a nonce conflict however Postgres reports it', async () => {
+    // node-postgres fills `constraint`, other paths surface only `table` or only the message. A shape we
+    // fail to recognise is not a wrong log line — the client receives a raw database error instead of
+    // the idempotent replay, and it looks exactly like a forged capture.
+    const shapes = [
+      { constraint: 'CaptureNonces_pkey' },
+      { table: 'CaptureNonces' },
+      { messageOnly: true }
+    ]
+    for (const shape of shapes) {
+      const message = 'duplicate key value violates unique constraint "CaptureNonces_pkey"'
+      const conflict = Object.assign(new Error(message), { code: '23505' })
+      if (shape.constraint !== undefined) conflict.constraint = shape.constraint
+      if (shape.table !== undefined) conflict.table = shape.table
+      const sql = stubPsql({ insertError: conflict, existingPhoto: photoRow() })
+      const photo = await createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign())
+      expect(photo.id, `shape ${JSON.stringify(shape)} must replay`).to.equal(PHOTO_ID)
+      expect(wroteAnything(sql)).to.equal(true) // the one statement that conflicted
+    }
+  })
+
+  it('leaves the nonce insert unconditional — ON CONFLICT would reopen replay', async () => {
+    const sql = stubPsql()
+    await createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign())
+    const insert = sql.find(({ statement }) => /INSERT INTO "Photos"/i.test(statement)).statement
+    const nonceCte = /nonce_recorded AS \(([\s\S]*?)\n      \)/.exec(insert)
+    expect(nonceCte, 'the nonce CTE must stay identifiable').to.not.equal(null)
+    // A recorded nonce must abort the whole statement. Swallowing the conflict would commit a photo that
+    // no fresh nonce backs, which is precisely what "one nonce, one photo" forbids.
+    expect(nonceCte[1]).to.not.match(/ON CONFLICT/i)
+  })
+
+  it('does not call a post-commit failure a refusal', async () => {
+    stubPsql()
+    const warns = []
+    const errors = []
+    patch(console, 'warn', (...args) => { warns.push(args) })
+    patch(console, 'error', (...args) => { errors.push(args) })
+    patch(watchModule, 'default', async () => { throw new Error('watchers write failed') })
+
+    await expectRejection(createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign()), /watchers write failed/)
+    // The row and its nonce are committed at this point; reporting it as a rejection would send whoever
+    // reads the logs looking for a forgery instead of looking at the Watchers insert.
+    expect(warns.filter((args) => args[0] === 'capture rejected')).to.have.lengthOf(0)
+    expect(errors.some((args) => args[0] === 'createPhoto failed after its row was written')).to.equal(true)
   })
 
   it('still returns the existing photo on a duplicate photoId (idempotent upload)', async () => {

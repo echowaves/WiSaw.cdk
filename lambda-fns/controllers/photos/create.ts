@@ -121,25 +121,36 @@ async function _replayedPhoto (photoId: string, uuid: string): Promise<any> {
     await psql.query('SELECT * FROM "Photos" WHERE "id" = $1 AND "uuid" = $2 AND "active" = true', [photoId, uuid])
   ).rows
 
-  await psql.clean()
+  // Cleaned through the same wrapper the rejection path uses: a cleanup failure must not replace the
+  // reason this call was refused with a connection error.
+  await _discardConnection()
 
   if (existing.length === 0) throw new Error('Capture record already used')
   return plainToClass(Photo, existing[0])
 }
 
-/** Which table's unique index a 23505 came from; Postgres names it in constraint / table. */
-function _uniqueViolationOn (error: any, table: string): boolean {
+/**
+ * Which relation a 23505 came from. Postgres reports the offending object in `constraint`, `table`, or
+ * only in the message depending on driver and version, so all three are consulted, case-insensitively:
+ * these tables are PascalCase while older code (and some drivers) report lowercase. Naming a relation
+ * that does not exist here is silent — the branch never fires and the client gets a raw database error.
+ */
+function _uniqueViolationOn (error: any, relation: string): boolean {
   if (error?.code !== '23505') return false
   const where = `${String(error?.constraint ?? '')} ${String(error?.table ?? '')} ${String(error?.message ?? '')}`
-  return where.includes(table)
+  return where.toLowerCase().includes(relation.toLowerCase())
 }
 
 /**
  * Photo row and its nonce in ONE statement, so neither can be committed without the other: both
  * inserts are data-modifying CTEs of a single query, which Postgres runs as one implicit
  * transaction — a unique violation on either rolls back both, and so does a Lambda dying mid-write.
- * BEGIN/COMMIT is not an option here: this connection has no transaction id to pin, so statements
- * from another concurrent invocation could land inside an open transaction and be committed by it.
+ * BEGIN/COMMIT is deliberately not used. Not because another Lambda could leak into our transaction —
+ * serverless-postgres keeps one pg.Client per instance and Node Lambdas run one invocation at a time —
+ * but because an early return would leave this warm container idle-in-transaction for the NEXT
+ * invocation to inherit, Postgres does not report such a session as idle so psql.clean() can never
+ * reclaim it, and the wrapper's reconnect-and-retry would replay a statement outside the dead
+ * transaction. One implicit transaction has none of those failure modes.
  */
 async function _insertPhotoWithNonce (row: NewPhotoRow, nonce: string): Promise<any | null> {
   const rows = (
@@ -330,7 +341,7 @@ async function _createVerified (
   } catch (error: any) {
     // The nonce raced a concurrent copy of this upload; the single statement rolled back, so neither
     // a photo row nor a nonce was written. Same verdict as the pre-check above.
-    if (_uniqueViolationOn(error, 'capture_nonces')) {
+    if (_uniqueViolationOn(error, 'CaptureNonces')) {
       return await _replayedPhoto(photoId, uuid)
     }
 
