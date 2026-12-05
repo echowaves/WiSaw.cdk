@@ -104,4 +104,19 @@ installed app builds start failing `createPhoto` the moment this schema is live 
   are recorded in `_bmad-output/deferred-work.md`.
 - Hardware attestation (Option B) is explicitly not part of this: the secret lives in SecureStore and a
   rooted device can read it. Option A raises the cost of forging uploads; it does not make them
-  impossible.
+  impossible — and because registration is open to anyone holding the app's API key, forging does not
+  even require reaching that secret. See `_bmad-output/deferred-work.md` (authenticated registration).
+
+## Review
+
+- 2026-12-05, walkthrough second opinion (`_bmad-output/seo-indexing/walkthrough-device-bound-capture/`),
+  findings independently re-verified before acting: two idempotent recovery reads selected a photo by id
+  without the device filter — one inside the banned-device branch — so a caller could be handed another
+  device's row. Both now filter on `uuid`; `tests/device-bound-capture.js` grew cases that fail against
+  the pre-fix controller and pass after (checked by stashing the fix). The null-row branch in the write
+  path is defensive only — a duplicate nonce raises 23505 and is caught below — and its comment now says
+  so. `npm test` count for this file: 24 passing; typecheck clean; lint findings on the controller down
+  from 17 to 15 lines (no new ones).
+- Still unproven here, and only closeable by the operator leg: real-Postgres rollback of the single
+  statement, AppSync's digit rendering of the float timestamp, and what `type` value the app's capture
+  API actually reports on a device.

@@ -16,7 +16,9 @@ risk: high
 
 Every createPhoto now carries the capture record the app minted at capture time — nonce, capture timestamp, file hash, and the signature over all four — and the backend accepts the upload only when that signature comes from the secret that device registered. A caller that does not hold a registered secret cannot create photo rows, whatever device id it claims.
 
-This closes the hole where any client could post photos as anyone's device: the device id the client sends is an idempotency key and nothing more, so before this change it carried no consequence at all. Registration happens lazily — a device registers its secret at its first upload, and re-registering replaces the anchor after a re-mint — so no enrollment step stands between a fresh install and its first photo.
+This closes the hole where any client could post photos with no consequence attached to the device id it claims: before this change that id was a bare idempotency key, and nothing checked it. Registration happens lazily — a device registers its secret at its first upload, and re-registering replaces the anchor after a re-mint — so no enrollment step stands between a fresh install and its first photo.
+
+What this does **not** buy is device authenticity. Registration asks for no proof of possession, and the API's only authorization is the key that ships inside the app bundle, so anyone holding that key can install or overwrite the anchor for any device id and then sign records that verify cleanly. Option A raises the cost of forging uploads from "trivial" to "deliberate"; it does not prove a real device with a real camera made the capture. See Boundaries and `deferred-work.md`.
 
 ## Acceptance Criteria
 
@@ -70,7 +72,9 @@ Verify: run `npm test`; then, on the deployed test environment once someone has 
 - Must not change: `deletePhoto` stays a soft delete; nothing here touches storage removal.
 - The file hash inside the record is forensic only — the backend has no bytes to re-hash, so it verifies the signature over the hash, never the hash itself.
 - Older installed app builds fail createPhoto from the moment these arguments are required. That is Option A's intent, not a regression to design around.
-- Out of scope and recorded as deferred work: hardware attestation (Option B), how long a nonce must be kept and who prunes them, and revoking a secret for a device that no longer holds it.
+- Accepted gap, reviewed 2026-12-05: `registerDeviceSecret` proves nothing about the caller, and `lib/resources/app-sync.ts` authorizes with an API key alone (no user identity is available to any resolver). So the anchor a photo is verified against can be installed by whoever asks first for that device id. Fixing it needs an authenticated authorization mode, not a tweak here — recorded as deferred work.
+- Accepted risk, reviewed 2026-12-05: the signed `type` is whatever the client's capture API reported, while this server rebuilds `'image' | 'video'` from the `video` flag. Any other value — including one `JSON.stringify` drops as undefined — makes that capture permanently unverifiable and the user sees only "re-capture required". Pinning it belongs on the app side; recorded as deferred work.
+- Out of scope and recorded as deferred work: hardware attestation (Option B), how long a nonce must be kept and who prunes them, revoking a secret for a device that no longer holds it, and putting any freshness bound on `capturedAt`.
 - No mobile app change lives here; the byte-level contract sits with the app's own credential module, and both sides are pinned by the same tests in this repo.
 
 ## References
@@ -89,3 +93,6 @@ Verify: run `npm test`; then, on the deployed test environment once someone has 
 - Assumption: a client retrying after a lost response is the only legitimate reason to meet a recorded nonce twice; anything else is treated as a replay. Worth revisiting if uploads start failing with "already used" in the field.
 - Open question: nonces are never expired or pruned, so that table grows for the life of the deployment — who trims them, and how far back must they be kept to stay ahead of a client's retry window?
 - Open question: nothing revokes a registered secret. A wiped device re-registers over itself, but a stolen one keeps a working anchor until its owner reinstalls.
+- Review 2026-12-05 (second opinion, then verified here): the two idempotent recovery reads selected by photo id alone, so a caller could be handed another device's row — one of them inside the banned-device branch. Both now filter on device id as well; `tests/device-bound-capture.js` has cases that fail before that fix and pass after. Same review found the null-row branch in the write path described as "nonce already recorded" when a duplicate nonce actually raises 23505 and is caught below — comment corrected, behaviour unchanged.
+- Accepted: refusals name their reason ("Unregistered device" vs "Capture signature mismatch"), which tells a caller whether a device id is registered. With the anchor open to anyone holding the API key anyway, unifying the message buys nothing today; revisit alongside authenticated registration.
+- Not proven by the suite, only by the live leg: that the single statement really rolls back both rows on a real Postgres (the tests stub `psql`), and that AppSync renders the float timestamp with the same digits the client signed.
