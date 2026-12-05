@@ -26,6 +26,17 @@
 - Constraint names: `pk_`, `fk_`, or `uq_` prefix + `<TableName>_<description>`
 - Foreign key columns: `<entity>Uuid` (e.g., `photoUuid`, `chatUuid`)
 
+## Documented exceptions
+Deliberate departures already accepted in this repo — do NOT "correct" these back to the defaults above
+without re-reading the ticket that recorded them:
+- `DeviceSecrets` and `CaptureNonces` (migrations `2026120412000*`): TEXT primary keys, not
+  `Sequelize.UUID`, because both keys are opaque client-generated strings — `NONCE_RE` in
+  `lambda-fns/utilities/captureRecord.ts` admits non-UUID nonces that a PG `uuid` column would reject.
+  `createdAt` is `Sequelize.BIGINT` epoch milliseconds, not `DATE`, because the capture window is
+  compared in exact integers. Neither table has `updatedAt`: rows are inserted once and either replaced
+  whole (a re-registered secret) or never touched.
+- Table names DO follow the convention (PascalCase plural). Keep new columns camelCase quoted.
+
 ## Primary keys
 - New tables MUST use UUID: `{ type: Sequelize.UUID, defaultValue: Sequelize.UUIDV4, primaryKey: true }`
 - Do NOT change existing integer PKs unless that is the migration's explicit purpose

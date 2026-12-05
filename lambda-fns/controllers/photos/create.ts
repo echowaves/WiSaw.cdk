@@ -62,9 +62,9 @@ interface NewPhotoRow {
  * upload is rejected: an unregistered uuid claiming a well-known device id must never fall through
  * to "no signature required", which is why the client-claimed uuid carries no trust of its own.
  */
-async function _lookupDeviceSecret (uuid: string): Promise<Buffer | null> {
+async function _lookupDeviceSecret (deviceId: string): Promise<Buffer | null> {
   const rows = (
-    await psql.query('SELECT secret FROM device_secrets WHERE uuid = $1', [uuid])
+    await psql.query('SELECT secret FROM "DeviceSecrets" WHERE uuid = $1', [deviceId])
   ).rows
 
   if (rows.length === 0) return null
@@ -81,8 +81,8 @@ async function _lookupDeviceSecret (uuid: string): Promise<Buffer | null> {
  * Throws on a missing secret, malformed capture args, or a signature mismatch — so the only record
  * this returns is a verified one, which is what keeps "no verified record ⇒ no photo row" in one place.
  */
-async function _verifyCapture (uuid: string, photoId: string, video: boolean, capture: CaptureArgs): Promise<CaptureRecord> {
-  const secret = await _lookupDeviceSecret(uuid)
+async function _verifyCapture (deviceId: string, photoId: string, video: boolean, capture: CaptureArgs): Promise<CaptureRecord> {
+  const secret = await _lookupDeviceSecret(deviceId)
   if (secret === null) throw new Error('Unregistered device: no capture secret stored for this uuid')
 
   const record = buildCaptureRecord({
@@ -103,7 +103,7 @@ async function _verifyCapture (uuid: string, photoId: string, video: boolean, ca
 
 /** Has this nonce already bought a photo? The unique key is the real gate; this read answers early. */
 async function _nonceAlreadyRecorded (nonce: string): Promise<boolean> {
-  const rows = await psql.query('SELECT 1 FROM capture_nonces WHERE nonce = $1', [nonce])
+  const rows = await psql.query('SELECT 1 FROM "CaptureNonces" WHERE nonce = $1', [nonce])
   return rows.rows.length > 0
 }
 
@@ -114,8 +114,11 @@ async function _nonceAlreadyRecorded (nonce: string): Promise<boolean> {
  * not a retry, it is a replay attempt, and it is rejected without writing.
  */
 async function _replayedPhoto (photoId: string, uuid: string): Promise<any> {
+  // "active" matters: deletePhoto is a soft delete and has no caller check, so a retry can race a
+  // deletion. Handing back an inactive row would tell the client its upload succeeded for a photo no
+  // feed will ever show; failing here is the honest answer.
   const existing = (
-    await psql.query('SELECT * FROM "Photos" WHERE "id" = $1 AND "uuid" = $2', [photoId, uuid])
+    await psql.query('SELECT * FROM "Photos" WHERE "id" = $1 AND "uuid" = $2 AND "active" = true', [photoId, uuid])
   ).rows
 
   await psql.clean()
@@ -171,7 +174,7 @@ async function _insertPhotoWithNonce (row: NewPhotoRow, nonce: string): Promise<
         returning *
       ),
       nonce_recorded AS (
-        INSERT INTO capture_nonces (nonce, "createdAt")
+        INSERT INTO "CaptureNonces" (nonce, "createdAt")
              values ($13, $14)
         returning nonce
       )
@@ -184,6 +187,30 @@ async function _insertPhotoWithNonce (row: NewPhotoRow, nonce: string): Promise<
   return rows[0] ?? null
 }
 
+/** Release pooled backends without letting a cleanup failure mask the original error. */
+async function _discardConnection (): Promise<void> {
+  try {
+    await psql.clean()
+  } catch (cleanupError) {
+    console.error('connection cleanup failed', cleanupError)
+  }
+}
+
+/**
+ * Post-deploy, a refusal is the most common thing this controller does — every app build older than
+ * the capture change rejects on every upload. Without a reason in the logs there is no way to tell
+ * that expected over-rejection from forged records or a wiring bug, and the recorded Option B trigger
+ * depends on being able to see it. Reason text only: never the secret, never the hmac.
+ */
+function _logOutcome (written: boolean, photoId: string, uuid: string, error: any): void {
+  const reason = String(error?.message ?? error)
+  if (written) {
+    console.error('createPhoto failed after its row was written', { photoId, uuid, reason })
+    return
+  }
+  console.warn('capture rejected', { photoId, uuid, reason })
+}
+
 export default async function main (
   photoId: string,
   uuid: string,
@@ -192,13 +219,35 @@ export default async function main (
   video: boolean,
   capture: CaptureArgs = {},
 ) {
+  const outcome = { written: false }
+  try {
+    return await _createVerified(outcome, photoId, uuid, lat, lon, video, capture)
+  } catch (error: any) {
+    _logOutcome(outcome.written, photoId, uuid, error)
+    // Rejections used to leave the pooled client alone; clean() is what sheds excess backends when the
+    // database is under utilization pressure, and it must run on the dominant path too.
+    await _discardConnection()
+    throw error
+  }
+}
+
+async function _createVerified (
+  outcome: { written: boolean },
+  photoId: string,
+  uuid: string,
+  lat: number,
+  lon: number,
+  video: boolean,
+  capture: CaptureArgs
+): Promise<any> {
   assertValidUuid(photoId, 'photoId')
   assertValidUuid(uuid, 'uuid')
 
   await psql.connect()
 
   // Device-bound capture: no verified record, no photo row. Everything that writes comes after this.
-  const record = await _verifyCapture(uuid, photoId, video, capture)
+  // Only the anchor lookup is case-folded; Photos.uuid keeps whatever the client sent.
+  const record = await _verifyCapture(uuid.toLowerCase(), photoId, video, capture)
 
   if (await _nonceAlreadyRecorded(record.nonce)) {
     return await _replayedPhoto(photoId, uuid)
@@ -218,7 +267,7 @@ export default async function main (
     // Photo already exists for THIS device? Return it (idempotent — skip abuse check). The uuid
     // filter is what keeps a banned device from reading back somebody else's row by id.
     const existing = (
-      await psql.query(`SELECT * FROM "Photos" WHERE "id" = $1 AND "uuid" = $2`, [photoId, uuid])
+      await psql.query(`SELECT * FROM "Photos" WHERE "id" = $1 AND "uuid" = $2 AND "active" = true`, [photoId, uuid])
      ).rows
 
     if (existing.length > 0) {
@@ -266,6 +315,7 @@ export default async function main (
       return await _replayedPhoto(photoId, uuid)
     }
 
+    outcome.written = true
     await psql.clean()
 
     // Forensic trail for the capture we accepted — which record, and the file hash inside it. Never
@@ -285,9 +335,9 @@ export default async function main (
     }
 
     // UNIQUE violation on the photo id: created concurrently, or an earlier attempt whose response
-    // the client never got. _replayedPhoto returns the row only when this uuid owns it, so a row
-    // belonging to another device is refused instead of handed over.
-    if (error?.code === '23505') {
+    // the client never got. _replayedPhoto returns the row only when this uuid owns it and it is still
+    // active, so a row belonging to another device is refused instead of handed over.
+    if (_uniqueViolationOn(error, 'Photos')) {
       return await _replayedPhoto(photoId, uuid)
     }
 
