@@ -1,0 +1,23 @@
+[[rules]]
+id = "branch-discipline"
+match = "bmad-build*"
+surface = "workflow"
+
+[rules.workflow]
+persistent_facts = [
+  "Big changes start on a dedicated branch: create one before any code edit and keep the work on it.",
+  "If the change also touches the frontend app repo (../WiSaw), create a corresponding branch with the same name in that repo before editing there.",
+  "Reflect BMad artifacts in each repo the change is made in: planning docs, ticket updates, and repo guidance (e.g. AGENTS.md bmad context blocks) belong to the repo(s) carrying the code change, updated in the same branch so every repo reflects its own part of the change.",
+]
+
+[[rules]]
+id = "branch-discipline-dev-agent"
+match = "bmad-agent-dev"
+surface = "agent"
+
+[rules.agent]
+persistent_facts = [
+  "Big changes start on a dedicated branch: create one before any code edit and keep the work on it.",
+  "If the change also touches the frontend app repo (../WiSaw), create a corresponding branch with the same name in that repo before editing there.",
+  "Reflect BMad artifacts in each repo the change is made in: planning docs, ticket updates, and repo guidance (e.g. AGENTS.md bmad context blocks) belong to the repo(s) carrying the code change, updated in the same branch so every repo reflects its own part of the change.",
+]
