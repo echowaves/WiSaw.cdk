@@ -1,5 +1,5 @@
 <!-- bmad:context -->
-<!-- Verified 2026-11-06 against e3a6112. Managed by bmad-project-context; edits inside this block are replaced on refresh. Keep anything you want preserved outside the markers. -->
+<!-- Verified 2026-12-05 against f0a2bdd. Managed by bmad-project-context; edits inside this block are replaced on refresh. Keep anything you want preserved outside the markers. -->
 
 ## WiSaw.cdk
 
@@ -19,12 +19,13 @@ AWS CDK infrastructure for WiSaw: AppSync GraphQL over Postgres/Sequelize, Lambd
 - SEO edge injector (meta tags, canonicals, crawler-visible body): `lambda-fns/lambdas/injectMetaTagsLambdaFunction/`; wired in `lib/resources/lambdas.ts` and `lib/resources/cloud-front.ts`.
 - Photo caption/label text reaches the edge only as an S3 sidecar: writer `lambda-fns/utilities/seoSidecar.ts` (`<id>.json` at the bucket root), reader `injectMetaTagsLambdaFunction/sidecar.js` + `seoText.js` — change both sides in one commit, or photo pages silently lose text.
 - `deletePhoto` must stay soft-delete only (`active = false`). Storage deletion lives in `processDeletedImage` (thumb-delete trigger) so a runaway client cannot wipe the corpus and a bad delete is undone by flipping the flag back.
+- The capture contract is shared byte-for-byte with the app repo (`../WiSaw/src/utils/deviceCredential.js`): canonical bytes `JSON.stringify({photoId, nonce, capturedAt, photoHash, type})`, fixed key order. Change `lambda-fns/utilities/captureRecord.ts` or the app side and change both together — a one-sided edit makes every upload unverifiable, and `tests/device-bound-capture.js` pins it against the app's own construction.
 
 ## Running and verifying
 
 - Run one test file while iterating: `npx mocha --exit --require @babel/register tests/<name>.js` — `npm test` runs the whole suite under nyc.
 - Any `cdk` command needs a local `.env.test` (or `.env.prod`): `lib/utilities/config.ts` requires it at import and both are gitignored — copy from `.env.sample`.
-- The full suite has 5 pre-existing `getSeasonBoundaries` timezone failures on main; don't chase them as regressions.
+- The full suite has 6 known failures: 5 `getSeasonBoundaries` timezone cases, plus `edge-detail-truthfulness › names production…` which fails only because `bucket.gen.js` is tracked despite `.gitignore` — a real defect tracked in #18, so expect it but don't fix it in passing.
 
 ## Conventions that differ from defaults
 
