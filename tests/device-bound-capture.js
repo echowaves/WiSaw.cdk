@@ -235,9 +235,13 @@ describe('createPhoto — device-bound verification', () => {
         return { rows: [photoRow(opts.storedPhoto ?? {})] }
       }
       if (/FROM "Photos"/i.test(statement)) {
-        return { rows: opts.existingPhoto === undefined ? [] : [opts.existingPhoto] }
+        if (opts.existingPhoto === undefined) return { rows: [] }
+        // Honour the ownership filter, so a test can tell "a row with that id exists" apart from
+        // "that row belongs to the caller".
+        if (/"uuid" = \$2/i.test(statement) && opts.existingPhoto.uuid !== params[1]) return { rows: [] }
+        return { rows: [opts.existingPhoto] }
       }
-      if (/COUNT\(\*\)/i.test(statement)) return { rows: [{ count: '0' }] }
+      if (/COUNT\(\*\)/i.test(statement)) return { rows: [{ count: opts.abuseCount ?? '0' }] }
       return { rows: [] }
     })
 
@@ -345,6 +349,31 @@ describe('createPhoto — device-bound verification', () => {
     const sql = stubPsql({ insertError: conflict, existingPhoto: photoRow() })
     const photo = await createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign())
     expect(photo.id).to.equal(PHOTO_ID)
+  })
+
+  it('refuses a duplicate photoId owned by another device instead of handing over its row', async () => {
+    const conflict = Object.assign(new Error('duplicate key value violates unique constraint "Photos_pkey"'), {
+      code: '23505',
+      constraint: 'Photos_pkey'
+    })
+    const sql = stubPsql({ insertError: conflict, existingPhoto: photoRow({ uuid: OTHER_DEVICE }) })
+    await expectRejection(createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign()), /already used/)
+    // The statement that conflicted is the only write attempted — and it rolled back as one unit, so
+    // neither a photo row nor a nonce survived.
+    expect(sql.filter(({ statement }) => /INSERT/i.test(statement))).to.have.lengthOf(1)
+  })
+
+  it('lets a banned device re-fetch its own photo', async () => {
+    const sql = stubPsql({ abuseCount: '9', existingPhoto: photoRow() })
+    const photo = await createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign())
+    expect(photo.id).to.equal(PHOTO_ID)
+    expect(wroteAnything(sql)).to.equal(false)
+  })
+
+  it('refuses a banned device another device\'s photo row', async () => {
+    const sql = stubPsql({ abuseCount: '9', existingPhoto: photoRow({ uuid: OTHER_DEVICE }) })
+    await expectRejection(createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign()), /You are banned/)
+    expect(wroteAnything(sql)).to.equal(false)
   })
 
   it('verifies a video record with type "video"', async () => {

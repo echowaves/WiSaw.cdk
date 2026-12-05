@@ -109,9 +109,9 @@ async function _nonceAlreadyRecorded (nonce: string): Promise<boolean> {
 
 /**
  * A nonce we have already recorded buys nothing new. The one honest case is a client retrying a
- * create whose response it never received: the photo row exists for this same device, so hand it
- * back — exactly what the UNIQUE-violation path below does for a duplicate photoId. Anything else
- * is a replay and is rejected without writing.
+ * create whose response it never received: the photo row exists and this device owns it, so hand it
+ * back — which is also how a duplicate photoId gets served. A row owned by a different device is
+ * not a retry, it is a replay attempt, and it is rejected without writing.
  */
 async function _replayedPhoto (photoId: string, uuid: string): Promise<any> {
   const existing = (
@@ -215,9 +215,10 @@ export default async function main (
      ).rows[0].count
 
   if (abuseCount > 3) {
-    // Photo already exists? Return it (idempotent — skip abuse check)
+    // Photo already exists for THIS device? Return it (idempotent — skip abuse check). The uuid
+    // filter is what keeps a banned device from reading back somebody else's row by id.
     const existing = (
-      await psql.query(`SELECT * FROM "Photos" WHERE "id" = $1`, [photoId])
+      await psql.query(`SELECT * FROM "Photos" WHERE "id" = $1 AND "uuid" = $2`, [photoId, uuid])
      ).rows
 
     if (existing.length > 0) {
@@ -259,8 +260,9 @@ export default async function main (
     }, record.nonce)
 
     if (photo === null) {
-      // Committed without producing a row: the nonce had already been recorded, so nothing was
-      // written here. Same verdict as the pre-check above.
+      // Defensive: the statement committed yet returned no row. A duplicate nonce does not arrive
+      // here — it raises 23505 and is caught below — so this should be unreachable. Refuse rather
+      // than report success with no photo, and let _replayedPhoto decide if a retry can be served.
       return await _replayedPhoto(photoId, uuid)
     }
 
@@ -280,19 +282,11 @@ export default async function main (
       return await _replayedPhoto(photoId, uuid)
     }
 
-    // Handle UNIQUE constraint violation (error code 23505) — photo already exists
+    // UNIQUE violation on the photo id: created concurrently, or an earlier attempt whose response
+    // the client never got. _replayedPhoto returns the row only when this uuid owns it, so a row
+    // belonging to another device is refused instead of handed over.
     if (error?.code === '23505') {
-      // Photo was created concurrently — return existing (idempotent)
-      const existing = (
-        await psql.query(`SELECT * FROM "Photos" WHERE "id" = $1`, [photoId])
-       ).rows
-
-      if (existing.length > 0) {
-        await psql.clean()
-        return plainToClass(Photo, existing[0])
-      }
-
-      throw new Error(`Photo ${photoId} not found after UNIQUE violation`)
+      return await _replayedPhoto(photoId, uuid)
     }
 
     throw error
