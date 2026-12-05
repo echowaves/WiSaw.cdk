@@ -120,3 +120,13 @@ installed app builds start failing `createPhoto` the moment this schema is live 
 - Still unproven here, and only closeable by the operator leg: real-Postgres rollback of the single
   statement, AppSync's digit rendering of the float timestamp, and what `type` value the app's capture
   API actually reports on a device.
+- 2026-12-05, second second opinion (fresh agent asked to refute the broad-strokes map; ../WiSaw kept
+  out of its scope so the app half could be checked separately). Confirmed: `create.ts` is the repo's only
+  `INSERT INTO "Photos"` (`models/photo.ts` is a plain class — no ORM write path), `_verifyCapture` is the
+  only producer of a verified record, verification precedes every write in `main`, and args arrive
+  unmodified through `index.ts`. It independently re-derived the open-registration finding. New, all
+  verified here: the gate covers the row and not the bytes — presigning (`generateUploadUrl`) and the
+  `.upload` trigger into `processUploadedImage` run with no record at all; `photoHash` binds nothing;
+  `lat`/`lon` are unsigned; nothing caps volume. Recorded in the ticket's Boundaries and in
+  `_bmad-output/deferred-work.md`; no code change authorized for these, since each needs an app-side
+  signing change or would break the offline retry queue.

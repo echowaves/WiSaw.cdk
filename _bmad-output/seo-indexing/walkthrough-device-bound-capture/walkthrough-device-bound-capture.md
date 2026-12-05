@@ -7,9 +7,9 @@ Walk it block by block. Say "done" when a block is accepted — nothing is accep
 
 ## Blocks
 
-- [ ] **1 · Intent** — current block
-- [ ] **2 · Broad strokes**
-- [ ] **3 · The gate: who may write at all**
+- [x] **1 · Intent**
+- [x] **2 · Broad strokes**
+- [ ] **3 · The gate: who may write at all** — current block
 - [ ] **4 · One statement for the photo and its nonce**
 - [ ] **5 · Replays and honest retries**
 - [ ] **6 · What the app signed vs. what we rebuild**
@@ -19,7 +19,7 @@ Walk it block by block. Say "done" when a block is accepted — nothing is accep
 
 ---
 
-## 1 · Intent — in progress
+## 1 · Intent — accepted
 
 From the ticket's Description, which states this change's intent, quoted verbatim:
 
@@ -31,7 +31,9 @@ Where this came from: the ticket and plan were written in this repo after the co
 
 The consequence worth holding in mind for every block after this: the app already sends these arguments and will fail against a backend that does not check them, so this change is what unblocks a released client.
 
-## 2 · Broad strokes
+Accepted 2026-12-05 after a second opinion; the review's two code fixes and the sharpened threat framing landed in follow-up commit 294b2d3, so the intent quoted above is what now ships.
+
+## 2 · Broad strokes — accepted
 
 The change is one gate placed in front of an existing write path, plus the two tables and the registration call that make the gate answerable. Five places explain the mechanism:
 
@@ -40,6 +42,8 @@ The change is one gate placed in front of an existing write path, plus the two t
 3. [create.ts `_insertPhotoWithNonce`](../../../lambda-fns/controllers/photos/create.ts#L141) — where the photo row and its nonce go out as one unit.
 4. [registerDeviceSecret.ts](../../../lambda-fns/controllers/devices/registerDeviceSecret.ts#L13) — where a device's signing secret becomes the trust anchor.
 5. [tests/device-bound-capture.js](../../../tests/device-bound-capture.js#L73) — the app's own construction, transcribed, used to check our half against theirs.
+
+**What this gate does not gate** — added after a second opinion on this block. The signature reaches the photo row and nothing more. [generateUploadUrl](../../../lambda-fns/controllers/photos/generateUploadUrl.ts#L6) presigns a PUT for any client-chosen key with no capture argument ([schema.graphql:242](../../../graphql/schema.graphql#L242)), and the `.upload` suffix trigger ([buckets.ts:61](../../../lib/resources/buckets.ts#L61)) runs `processUploadedImage` — thumbnails, webp, `Recognitions` rows, SEO sidecars, wave grouping — before any record exists. Inside the signed bytes there is no binding to content or place either: [canonicalCaptureBytes](../../../lambda-fns/utilities/captureRecord.ts#L38) covers `{ photoId, nonce, capturedAt, photoHash, type }`, so `lat`/`lon` are unsigned and `photoHash` is never re-checked against the stored object. And nothing caps volume once a record verifies — free-form nonce, no freshness bound, no throttle. All four are recorded in the ticket's Boundaries and `_bmad-output/deferred-work.md`; none was patched during review, because each needs an app-side signing change or a decision about the offline retry horizon. The schema, resolver and `index.ts` legs this map leans on are Block 8. Accepted 2026-12-05, with the scope paragraph above standing as the correction a second opinion forced: this is a gate on the photo row, and the map is only honest if it says so.
 
 ## 3 · The gate: who may write at all
 
