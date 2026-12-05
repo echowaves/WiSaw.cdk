@@ -115,22 +115,33 @@ Two things re-read in the app source rather than recalled, so this block is not 
 
 Accepted 2026-12-05 with both noted rather than changed: no code moves, and the wording fix belongs to the ticket's next refinement.
 
-## 7 · Registration that cannot leak the anchor
+## 7 · Registration that cannot leak the anchor — accepted
 
 The secret arrives once, in clear, over AppSync, and is never asked for again — so the shape of this call matters more than its logic.
 
 - [`registerDeviceSecret`](../../../lambda-fns/controllers/devices/registerDeviceSecret.ts#L13) — validates the secret's shape before touching the database, and returns only `{ uuid }`.
 - [The upsert](../../../lambda-fns/controllers/devices/registerDeviceSecret.ts#L26) — re-registering replaces the anchor, which is what lets a wiped-and-restored device recover without an operator step.
 - [`DeviceRegistration`](../../../graphql/schema.graphql#L47) — a return type with no secret field, so nothing can echo it back by accident.
-- [The one log line in the create path](../../../lambda-fns/controllers/photos/create.ts#L336) — records which record was accepted and its file hash for forensics; never the secret, never the signature.
+- [The one log line in the create path](../../../lambda-fns/controllers/photos/create.ts#L336) — records which record was accepted and its file hash for forensics; never the secret, never the signature. Since Block 6, the anchor key is case-folded here and at lookup, so casing drift cannot strand a device.
 
-## 8 · Wiring, and arguments that are now required
+Three limits on this block, verified rather than asserted:
+
+1. **Nothing authenticates the caller.** [`app-sync.ts:19`](../../../lib/resources/app-sync.ts#L19) authorizes with an API key alone, so any key-holder can register or overwrite any device's anchor — and the app skips re-registration while its stored fingerprint matches, leaving the victim on "Unregistered device". That is Block 3's accepted gap, recorded as deferred; fixing it needs an authenticated authorization mode, not a change here.
+2. **"Nothing leaks" describes code, not infrastructure.** What is provable is that no application path returns or logs the secret. CloudWatch request bodies and RDS dumps are outside that claim; cleartext anchors in backups is already deferred work.
+3. **Raised, not fixed:** a re-registration silently replaces the anchor, and the log lines cannot show it — Block 7's own log line only covers creates. An innocuous "anchor for uuid X replaced" line would be useful precisely because of limit 1, but changing registration logging is a decision, not a tidy-up, so it stays open.
+
+Accepted 2026-12-05 with those three on the record.
+
+## 8 · Wiring, and arguments that are now required — accepted
 
 Four files must agree for a GraphQL operation to exist at all in this repo; the record travels as one object rather than four positional arguments so a missing field cannot silently shift what follows it.
 
 - [`createPhoto` dispatcher entry](../../../lambda-fns/index.ts#L262) — capture record as an object; note `width`/`height` were never read by the controller and are gone from this call.
 - [`registerDeviceSecret` dispatcher entry](../../../lambda-fns/index.ts#L297) and [resolver mapping](../../../lib/resources/resolvers.ts#L44) — without the resolver line AppSync returns null silently and the Lambda is never invoked.
 - [Required capture arguments on `createPhoto`](../../../graphql/schema.graphql#L405) — required, not optional: older installed app builds fail from the moment this deploys. That is Option A's intent, recorded in the ticket's Boundaries rather than designed around.
+- The failure mode this block defends against is real and was unpinned by the original suite: a dropped line in [resolvers.ts](../../../lib/resources/resolvers.ts#L4) never throws — AppSync just returns null and the Lambda is never invoked. So the [wiring cases](../../../tests/device-bound-capture.js) added in the review round read both the schema text and the resolver list, and assert the four capture args map through the dispatcher by name. Required-ness is enforced by the schema, not by application code.
+
+Accepted 2026-12-05, with one limit named: these cases prove the repo's four files agree; that the *deployed* schema carries the required args is a live-stack check. An old build getting a validation error on every upload is Option A working, not a defect.
 
 ## 9 · Periphery: tests, migrations, records
 
