@@ -208,10 +208,12 @@ async function _discardConnection (): Promise<void> {
 }
 
 /**
- * Post-deploy, a refusal is the most common thing this controller does — every app build older than
- * the capture change rejects on every upload. Without a reason in the logs there is no way to tell
- * that expected over-rejection from forged records or a wiring bug, and the recorded Option B trigger
- * depends on being able to see it. Reason text only: never the secret, never the hmac.
+ * A refusal that reaches this controller is never the expected post-deploy case: app builds older
+ * than the capture change omit the capture args, fail AppSync argument validation, and never get
+ * here. What does arrive and get refused is a record signed with a superseded secret, a forged or
+ * altered record, a replay, or a wiring bug that dropped an argument — and without a reason in the
+ * logs there is no way to tell those apart, which is also what the recorded Option B trigger
+ * depends on seeing. Reason text only: never the secret, never the hmac.
  */
 function _logOutcome (written: boolean, photoId: string, uuid: string, error: any): void {
   const reason = String(error?.message ?? error)
