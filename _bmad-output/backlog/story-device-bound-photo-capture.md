@@ -8,7 +8,10 @@ assignee: ""
 refined: true
 hitl: true
 risk: high
+status: done
 ---
+
+<!-- status: done set by the user 2026-12-05, who accepted that the live leg (migrations, deploy, and one photo / one video / one replay / one unregistered refusal) stays owed on their side. -->
 
 # A photo upload is only accepted with a capture record its device signed
 
