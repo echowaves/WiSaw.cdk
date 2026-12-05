@@ -117,3 +117,10 @@ Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T08:44:06-
 - Action: Second opinion on Block 4 (fresh agent, read-only, runtime harness in $TMPDIR) refuted two claims and caught a live defect introduced by the review's own patch round: the 23505 classifier named `capture_nonces` after the table became `CaptureNonces`, so the nonce-race branch never fired — duplicate submits returned a raw Postgres error to the client, logged as an ordinary refusal; the covering test used a constraint name Postgres cannot generate.
 - Also refuted: the BEGIN/COMMIT rationale (serverless-postgres keeps one client per instance).
 - Result: Fixed in 8ce53a7 with three reporting shapes pinned, ON CONFLICT and outcome.written now asserted, cleanup routed through _discardConnection; 48 cases, three fail pre-fix. Block 4 remains current.
+
+## 15 — Block 4 accepted; Block 5 current
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T08:58:07-05:00
+
+- Action: User accepted Block 4 on 2026-12-05, explicitly because the second opinion converted prose claims into pinned behaviour (replay verdict across all three Postgres error shapes, unconditional nonce insert, post-commit vs refusal).
+- Result: Narrative anchors re-pointed to current sources after the fix commit; remaining unproven items named as operator checks. Block 5 (replays and honest retries) is now CURRENT.
