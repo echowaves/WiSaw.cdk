@@ -131,3 +131,24 @@ Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T09:13:17-
 
 - Action: User accepted Block 5 (replays and honest retries) on 2026-12-05 as it stands, with two soft spots recorded rather than resolved: the "response was lost" innocence assumption is only as safe as registration, which remains open to any API-key holder (Block 3 gap, deferred work); and no test drives genuinely concurrent invocations, so the four call sites' equivalence rests on reading until the live Postgres leg runs.
 - Next: Block 6 (the byte contract shared with the app) is now CURRENT.
+
+## 17 — Block 6 accepted with two findings recorded
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T09:27:00-05:00
+
+- Action: User accepted Block 6 on 2026-12-05. Two findings recorded, no code changes: `capturedAt` is signature time rather than capture time (the app sets `Date.now()` when the item is enqueued and the signed record rides the offline queue unchanged), so a server-side freshness bound would reject legitimately queued uploads; and our base64 acceptance is deliberately stricter than the app's (exact padded round-trip here, trailing `=` stripped there).
+- Next: Wording noted for the ticket's next refinement, the asymmetry parked as deferred work. Block 7 now CURRENT.
+
+## 18 — Blocks 7 and 8 accepted with three limits on the record
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T09:27:00-05:00
+
+- Action: User accepted Block 7 on 2026-12-05 with three limits on the record: nothing authenticates the caller (API-key-only, so any key-holder can overwrite any device's anchor), "nothing leaks the secret" describes application code and not CloudWatch request bodies or RDS dumps, and silent anchor replacement on re-registration has no log line — raised, deliberately not fixed.
+- Result: Block 8 then accepted in the same pass.
+
+## 19 — Blocks 7 and 8 closed in 140c362; Block 9 current
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T09:27:00-05:00
+
+- Action: Blocks 7 and 8 closed 2026-12-05 in commit 140c362. Block 8's silently-null resolver failure mode is now pinned by the review round's wiring cases; the deployed schema carrying the required args stays a live-stack check.
+- Next: Block 9 (periphery: tests, migrations, records) is now CURRENT. Note the standing scribe agent failed on a model error; these three entries were written by a replacement.
