@@ -124,3 +124,10 @@ Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T08:58:07-
 
 - Action: User accepted Block 4 on 2026-12-05, explicitly because the second opinion converted prose claims into pinned behaviour (replay verdict across all three Postgres error shapes, unconditional nonce insert, post-commit vs refusal).
 - Result: Narrative anchors re-pointed to current sources after the fix commit; remaining unproven items named as operator checks. Block 5 (replays and honest retries) is now CURRENT.
+
+## 16 — Block 5 accepted with two recorded soft spots
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T09:13:17-05:00
+
+- Action: User accepted Block 5 (replays and honest retries) on 2026-12-05 as it stands, with two soft spots recorded rather than resolved: the "response was lost" innocence assumption is only as safe as registration, which remains open to any API-key holder (Block 3 gap, deferred work); and no test drives genuinely concurrent invocations, so the four call sites' equivalence rests on reading until the live Postgres leg runs.
+- Next: Block 6 (the byte contract shared with the app) is now CURRENT.
