@@ -37,9 +37,9 @@ Accepted 2026-12-04 after a second opinion; the review's two code fixes and the 
 
 The change is one gate placed in front of an existing write path, plus the two tables and the registration call that make the gate answerable. Five places explain the mechanism:
 
-1. [create.ts `main`](../../../lambda-fns/controllers/photos/create.ts#L214) — the photo create path every upload runs through; verification now happens before anything is written.
+1. [create.ts `main`](../../../lambda-fns/controllers/photos/create.ts#L225) — the photo create path every upload runs through; verification now happens before anything is written.
 2. [captureRecord.ts](../../../lambda-fns/utilities/captureRecord.ts#L44) — the byte-level contract shared with the app: canonical bytes, HMAC comparison, decoding rules.
-3. [create.ts `_insertPhotoWithNonce`](../../../lambda-fns/controllers/photos/create.ts#L144) — where the photo row and its nonce go out as one unit.
+3. [create.ts `_insertPhotoWithNonce`](../../../lambda-fns/controllers/photos/create.ts#L155) — where the photo row and its nonce go out as one unit.
 4. [registerDeviceSecret.ts](../../../lambda-fns/controllers/devices/registerDeviceSecret.ts#L13) — where a device's signing secret becomes the trust anchor.
 5. [tests/device-bound-capture.js](../../../tests/device-bound-capture.js#L68) — the app's own construction, transcribed, used to check our half against theirs.
 
@@ -53,7 +53,7 @@ Nothing about a client-claimed device id is trusted. The uuid selects a row in `
 - [`_verifyCapture`](../../../lambda-fns/controllers/photos/create.ts#L84) — the only producer of a verified record: missing secret, malformed args, and signature mismatch all throw here, so everything downstream can assume verification happened.
 - [`buildCaptureRecord`](../../../lambda-fns/utilities/captureRecord.ts#L104) — validates what arrived off the wire before any comparison: nonce shape, integer timestamp in range, hash long enough to be a digest.
 - [`verifyCaptureHmac`](../../../lambda-fns/utilities/captureRecord.ts#L87) — Node's RFC 2104 HMAC compared with `timingSafeEqual`; a non-base64 or wrong-length hmac is refused before comparison.
-- [The call site](../../../lambda-fns/controllers/photos/create.ts#L250) — one line, ahead of the abuse check, the geocoder, and every insert.
+- [The call site](../../../lambda-fns/controllers/photos/create.ts#L261) — one line, ahead of the abuse check, the geocoder, and every insert.
 
 **What the gate does and does not prove** — added after a runtime probe of this block (a fresh agent driving the controller with a stubbed DB, hostile inputs through the real util). The mechanism held under attack: no `uuid` shape reaches an insert (`assertValidUuid` refuses quotes, whitespace and SQL-ish text; an uppercase uuid is a *separate* anchor row, not a collision), every hostile wire value was refused (`1733000000000.5`, `1e21`, `NaN`/`±Infinity`, string-typed numbers, timestamps past the ceiling), twenty malformed hmacs returned false without ever reaching `timingSafeEqual`, and a malformed stored anchor refuses cleanly instead of signing with a wrong-length key. For a caller whose record never verified, the statement log is exactly: connect → `SELECT secret FROM device_secrets` → nothing written.
 
@@ -67,11 +67,11 @@ Accepted 2026-12-04 on runtime evidence: the mechanism survived a probe that cou
 
 Both inserts are data-modifying CTEs of a single query, so Postgres runs them as one implicit transaction: a conflict on either rolls back both, and a crash mid-write cannot leave a nonce with no photo or a photo with no nonce. An explicit `BEGIN`/`COMMIT` is deliberately not used — an early return would leave this warm container idle-in-transaction for the next invocation to inherit, Postgres does not report such a session as idle so `psql.clean()` can never reclaim it, and the wrapper's reconnect-and-retry would replay a statement outside the dead transaction. (The reason originally written in this block — that another concurrent create could commit inside our open transaction — was wrong: `serverless-postgres` keeps one `pg.Client` per instance and the wrapper serializes queries.)
 
-- [`_insertPhotoWithNonce`](../../../lambda-fns/controllers/photos/create.ts#L144) — the whole unit. Worth stating precisely: `nonce_recorded` runs whether or not the outer `WHERE EXISTS` passes, because data-modifying CTEs always execute; the guarantee is that a unique violation on **either** CTE aborts the one statement and rolls back both. The `WHERE EXISTS` only decides whether a row is handed back.
-- [Refusal paths](../../../lambda-fns/controllers/photos/create.ts#L219) — added by the formal review, not by the first commit: every rejection now releases pooled backends like the success path does and logs its reason, because after this deploys a refusal is the most common thing this controller does.
-- [Both 23505 branches](../../../lambda-fns/controllers/photos/create.ts#L333) now name the table they mean — a nonce race versus the duplicate-`photoId` idempotency path — instead of the last one catching any unique violation.
+- [`_insertPhotoWithNonce`](../../../lambda-fns/controllers/photos/create.ts#L155) — the whole unit. Worth stating precisely: `nonce_recorded` runs whether or not the outer `WHERE EXISTS` passes, because data-modifying CTEs always execute; the guarantee is that a unique violation on **either** CTE aborts the one statement and rolls back both. The `WHERE EXISTS` only decides whether a row is handed back.
+- [Refusal paths](../../../lambda-fns/controllers/photos/create.ts#L203) — added by the formal review, not by the first commit: every rejection now releases pooled backends like the success path does and logs its reason, because after this deploys a refusal is the most common thing this controller does.
+- [Both 23505 branches](../../../lambda-fns/controllers/photos/create.ts#L344) now name the table they mean — a nonce race versus the duplicate-`photoId` idempotency path — instead of the last one catching any unique violation.
 - [Pre-check `_nonceAlreadyRecorded`](../../../lambda-fns/controllers/photos/create.ts#L105) answers early for the common case; the unique key stays the real gate.
-- [`_uniqueViolationOn`](../../../lambda-fns/controllers/photos/create.ts#L131) and its [use in the catch](../../../lambda-fns/controllers/photos/create.ts#L333) — distinguishes a nonce race from today's duplicate-`photoId` idempotency path, which must keep working.
+- [`_uniqueViolationOn`](../../../lambda-fns/controllers/photos/create.ts#L138) and its [use in the catch](../../../lambda-fns/controllers/photos/create.ts#L344) — distinguishes a nonce race from today's duplicate-`photoId` idempotency path, which must keep working.
 - [Test for the shape](../../../tests/device-bound-capture.js#L288) — asserts exactly one statement containing both inserts, and no `BEGIN` anywhere.
 
 **Second opinion on this block (2026-12-05)** — a fresh agent was told to refute it, and refuted two claims plus exposed one live defect that the formal review's own patch round had introduced:
@@ -90,7 +90,7 @@ What this block still does **not** prove: that a real Postgres rolls both CTEs b
 A nonce can buy exactly one photo row. But a verified record whose nonce is already recorded has one innocent explanation: the client sent it, the write committed, and the response was lost. That case must return the photo or the app's upload queue never drains; anything else wearing the same record is a replay.
 
 - [`_replayedPhoto`](../../../lambda-fns/controllers/photos/create.ts#L116) — hands back the row only when that photo belongs to the same device, and throws otherwise.
-- [Four call sites](../../../lambda-fns/controllers/photos/create.ts#L253): early pre-check, a statement that committed without producing a row, the nonce-race catch, and the duplicate-`photoId` path — all four land in the same verdict, and since the formal review none of them will hand back a soft-deleted row.
+- [Four call sites](../../../lambda-fns/controllers/photos/create.ts#L264): early pre-check, a statement that committed without producing a row, the nonce-race catch, and the duplicate-`photoId` path — all four land in the same verdict, and since the formal review none of them will hand back a soft-deleted row.
 - [Retry test](../../../tests/device-bound-capture.js#L349) and [replay test](../../../tests/device-bound-capture.js#L343) pin both outcomes; the second asserts nothing was written.
 
 ## 6 · What the app signed vs. what we rebuild
@@ -109,7 +109,7 @@ The secret arrives once, in clear, over AppSync, and is never asked for again �
 - [`registerDeviceSecret`](../../../lambda-fns/controllers/devices/registerDeviceSecret.ts#L13) — validates the secret's shape before touching the database, and returns only `{ uuid }`.
 - [The upsert](../../../lambda-fns/controllers/devices/registerDeviceSecret.ts#L26) — re-registering replaces the anchor, which is what lets a wiped-and-restored device recover without an operator step.
 - [`DeviceRegistration`](../../../graphql/schema.graphql#L47) — a return type with no secret field, so nothing can echo it back by accident.
-- [The one log line in the create path](../../../lambda-fns/controllers/photos/create.ts#L325) — records which record was accepted and its file hash for forensics; never the secret, never the signature.
+- [The one log line in the create path](../../../lambda-fns/controllers/photos/create.ts#L336) — records which record was accepted and its file hash for forensics; never the secret, never the signature.
 
 ## 8 · Wiring, and arguments that are now required
 
