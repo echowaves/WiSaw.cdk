@@ -109,3 +109,11 @@ Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T08:18:17-
 
 - Correction: Entry 12's "thirteen 2026-12-05 dates were a date that had not happened" line was itself wrong — the session crossed midnight; it is now 2026-12-05.
 - Correct dating now recorded: walkthrough second/third review rounds and their commits (294b2d3, 584b263, 1a3ec33) are 2026-12-04; the formal code review, its five user decisions and the patch round are 2026-12-05. The log's own timestamps were already correct.
+
+## 14 — Block 4 · Second opinion refutes two claims; live defect fixed
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T08:44:06-05:00
+
+- Action: Second opinion on Block 4 (fresh agent, read-only, runtime harness in $TMPDIR) refuted two claims and caught a live defect introduced by the review's own patch round: the 23505 classifier named `capture_nonces` after the table became `CaptureNonces`, so the nonce-race branch never fired — duplicate submits returned a raw Postgres error to the client, logged as an ordinary refusal; the covering test used a constraint name Postgres cannot generate.
+- Also refuted: the BEGIN/COMMIT rationale (serverless-postgres keeps one client per instance).
+- Result: Fixed in 8ce53a7 with three reporting shapes pinned, ON CONFLICT and outcome.written now asserted, cleanup routed through _discardConnection; 48 cases, three fail pre-fix. Block 4 remains current.
