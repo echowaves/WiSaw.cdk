@@ -63,7 +63,7 @@ Two consequences of that run were fixed here rather than deferred, because we au
 
 Accepted 2026-12-04 on runtime evidence: the mechanism survived a probe that could not break it, and the two things the probe did expose were ours and are now bounded.
 
-## 4 · One statement for the photo and its nonce
+## 4 · One statement for the photo and its nonce — accepted
 
 Both inserts are data-modifying CTEs of a single query, so Postgres runs them as one implicit transaction: a conflict on either rolls back both, and a crash mid-write cannot leave a nonce with no photo or a photo with no nonce. An explicit `BEGIN`/`COMMIT` is deliberately not used — an early return would leave this warm container idle-in-transaction for the next invocation to inherit, Postgres does not report such a session as idle so `psql.clean()` can never reclaim it, and the wrapper's reconnect-and-retry would replay a statement outside the dead transaction. (The reason originally written in this block — that another concurrent create could commit inside our open transaction — was wrong: `serverless-postgres` keeps one `pg.Client` per instance and the wrapper serializes queries.)
 
@@ -83,7 +83,9 @@ Both inserts are data-modifying CTEs of a single query, so Postgres runs them as
 
 48 cases in [`tests/device-bound-capture.js`](../../../tests/device-bound-capture.js); three of them fail against the pre-fix sources.
 
-What this block still does **not** prove: that a real Postgres rolls both CTEs back together. The suite stubs `psql`, so this rests on documented CTE transaction semantics until the operator leg runs it — decided 2026-12-05 to stay out of this repo's suite rather than add a local-Postgres harness.
+What this block still does **not** prove: that a real Postgres rolls both CTEs back together, and that the deployed names are the ones this code matches on — `CaptureNonces_pkey` (which [the classifier](../../../lambda-fns/controllers/photos/create.ts#L344) reads) and `idx_CaptureNonces_createdAt`. Both are now verification steps in the plan's operator section. The suite stubs `psql`, so this rests on documented CTE transaction semantics until the operator leg runs it — decided 2026-12-05 to stay out of this repo's suite rather than add a local-Postgres harness.
+
+Accepted 2026-12-05 — accepted *because* of the second opinion, not despite it: it turned a block resting on my prose into one where the replay verdict, the unconditional nonce insert and the post-commit-versus-refusal distinction are each pinned by a case that fails without them.
 
 ## 5 · Replays and honest retries
 
