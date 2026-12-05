@@ -99,7 +99,7 @@ Two soft spots were named here rather than argued away, and both stay open on pu
 
 Accepted 2026-12-05 as it stands, with both of those recorded rather than papered over.
 
-## 6 · What the app signed vs. what we rebuild
+## 6 · What the app signed vs. what we rebuild — accepted
 
 The two halves have to agree byte for byte, so this side never derives the signed text from caller key order or a lenient decoder: fixed key order in an object literal, `capturedAt` as a JSON number, and base64 that must re-encode identically to be accepted.
 
@@ -107,6 +107,13 @@ The two halves have to agree byte for byte, so this side never derives the signe
 - [Strict base64 rule](../../../lambda-fns/utilities/captureRecord.ts#L24) and its [re-encode check](../../../lambda-fns/utilities/captureRecord.ts#L58) — Node's decoder silently drops bad characters; a secret or hmac that does not round-trip is refused.
 - [Nonce and timestamp bounds](../../../lambda-fns/utilities/captureRecord.ts#L27) — narrow enough to reject garbage, wide enough not to depend on the app's current uuid-v4 choice.
 - [The app's own half, transcribed in the test](../../../tests/device-bound-capture.js#L68) — canonical text built by string template and HMAC assembled from ipad/opad by hand, plus an RFC 4231 vector, so a passing suite is not merely our implementation agreeing with itself.
+
+Two things re-read in the app source rather than recalled, so this block is not just a claim about the past:
+
+1. **`capturedAt` is not capture time.** In [photoUploadService.js:538](../../../WiSaw/../WiSaw/src/screens/PhotosList/upload/photoUploadService.js#L538) it is `Date.now()` taken while the item is being *enqueued*, right after the file is copied to durable storage; the signed record then rides the offline queue unchanged. So the field means "signed at", not "shutter at" — which is exactly why a server-side freshness bound would reject legitimately queued uploads, and why that idea is recorded as deferred work instead. This ticket's prose saying "capture time" is loose wording; the field itself is fine.
+2. **Our base64 rule is stricter than the app's.** The app strips trailing `=` and validates only the alphabet ([deviceCredential.js:45](../../../WiSaw/src/utils/deviceCredential.js#L45)), so it would accept an unpadded value; we require an exact padded round-trip. Both sides emit padded base64 today, so this is latent — but a future path emitting unpadded or URL-safe text would make those captures permanently unverifiable, and the user would only see "re-capture required".
+
+Accepted 2026-12-05 with both noted rather than changed: no code moves, and the wording fix belongs to the ticket's next refinement.
 
 ## 7 · Registration that cannot leak the anchor
 
