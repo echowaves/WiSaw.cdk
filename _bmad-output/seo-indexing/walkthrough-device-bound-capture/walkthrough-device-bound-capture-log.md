@@ -166,3 +166,10 @@ Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T09:27:20-
 
 - Action: Blocks 6, 7 and 8 accepted and logged on 2026-12-05 (entries 17–19).
 - Next: Remaining in the walkthrough is Block 9 (periphery — tests, migrations, records), plus closing the operator leg: both migrations per environment, deploy, then one photo, one video, a repeat create and an unregistered refusal against the live test stack.
+
+## 22 — Block 9 accepted; walkthrough closed, operator leg remains
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T09:28:49-05:00
+
+- Action: User accepted Block 9 on 2026-12-05, closing the walkthrough — all nine blocks accepted. Commit 6253ec5 recorded the acceptance.
+- Next: What remains is entirely the operator leg, owed by a person: apply both migrations per environment, check the deployed constraint and index names (CaptureNonces_pkey, idx_CaptureNonces_createdAt), deploy, then run the live app leg — one photo, one video, a repeat create, and one unregistered refusal. Nothing was pushed or deployed by this session; the branch is 19 commits ahead of origin/main.
