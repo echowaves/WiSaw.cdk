@@ -87,13 +87,17 @@ What this block still does **not** prove: that a real Postgres rolls both CTEs b
 
 Accepted 2026-12-05 — accepted *because* of the second opinion, not despite it: it turned a block resting on my prose into one where the replay verdict, the unconditional nonce insert and the post-commit-versus-refusal distinction are each pinned by a case that fails without them.
 
-## 5 · Replays and honest retries
+## 5 · Replays and honest retries — accepted
 
 A nonce can buy exactly one photo row. But a verified record whose nonce is already recorded has one innocent explanation: the client sent it, the write committed, and the response was lost. That case must return the photo or the app's upload queue never drains; anything else wearing the same record is a replay.
 
 - [`_replayedPhoto`](../../../lambda-fns/controllers/photos/create.ts#L116) — hands back the row only when that photo belongs to the same device, and throws otherwise.
 - [Four call sites](../../../lambda-fns/controllers/photos/create.ts#L264): early pre-check, a statement that committed without producing a row, the nonce-race catch, and the duplicate-`photoId` path — all four land in the same verdict, and since the formal review none of them will hand back a soft-deleted row.
 - [Retry test](../../../tests/device-bound-capture.js#L349) and [replay test](../../../tests/device-bound-capture.js#L343) pin both outcomes; the second asserts nothing was written.
+
+Two soft spots were named here rather than argued away, and both stay open on purpose. The innocence assumption — "the response was lost" — is only as safe as registration, and registration is open to anyone holding the API key (Block 3's accepted gap, recorded as deferred work). And no test drives two genuinely concurrent invocations: the four call sites are pinned one at a time, so their equivalence rests on reading until the live leg runs against a real Postgres.
+
+Accepted 2026-12-05 as it stands, with both of those recorded rather than papered over.
 
 ## 6 · What the app signed vs. what we rebuild
 
