@@ -126,3 +126,4 @@ Verify: run `npm test`; then, on the deployed test environment once someone has 
   branches name the table each one means; `tests/device-bound-capture.js` grew to 44 cases, including ones
   that pin the schema → dispatcher → resolver legs and assert verification runs before the abuse count and
   the billed geocode.
+- Status set to `done` by the user 2026-12-05 — with the live leg still owed on their side: migrations per environment, the constraint/index name checks, the deploy, and one photo / one video / one repeated create / one unregistered refusal against the test stack. AC8's live condition is theirs to confirm; nothing here was deployed or verified against a real database.
