@@ -173,3 +173,10 @@ Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T09:28:49-
 
 - Action: User accepted Block 9 on 2026-12-05, closing the walkthrough — all nine blocks accepted. Commit 6253ec5 recorded the acceptance.
 - Next: What remains is entirely the operator leg, owed by a person: apply both migrations per environment, check the deployed constraint and index names (CaptureNonces_pkey, idx_CaptureNonces_createdAt), deploy, then run the live app leg — one photo, one video, a repeat create, and one unregistered refusal. Nothing was pushed or deployed by this session; the branch is 19 commits ahead of origin/main.
+
+## 23 — Walkthrough closed for good; ticket done
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T09:30:24-05:00
+
+- Action: User accepted Block 9 and marked the ticket done 2026-12-05; status recorded in the frontmatter and Notes, with the live leg still owed on their side (migrations per environment, the constraint/index name checks, the deploy, and one photo / one video / one repeated create / one unregistered refusal against the test stack).
+- Note: AC8's live condition belongs to them — nothing was deployed or verified against a real database. Branch is 22 commits ahead of origin/main, unpushed by choice.
