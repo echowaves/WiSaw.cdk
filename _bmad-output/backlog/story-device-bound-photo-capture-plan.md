@@ -34,9 +34,12 @@ it went in the same window as the app release.
 > 1. **Photo row and nonce go out in one statement, not an explicit transaction.** Both inserts are
 >    data-modifying CTEs of a single query, so Postgres runs them as one implicit transaction: a
 >    conflict on either rolls back both, and a crash mid-write leaves no orphan nonce. `BEGIN`/`COMMIT`
->    was rejected because this connection (`serverless-postgres`) has no transaction id to pin —
->    statements from another concurrent create can land inside an open transaction and be committed
->    by it, which is worse than the failure it would prevent.
+>    was rejected. The reason first written here — that another concurrent create could land inside our
+>    open transaction — turned out to be wrong (a second opinion on Block 4 read the library: `serverless-postgres`
+>    keeps one `pg.Client` per instance and the wrapper serializes queries). The real reasons stand on their
+>    own: an early return leaves a warm container idle-in-transaction for the next invocation to inherit,
+>    Postgres does not report such a session as idle so `psql.clean()` can never reclaim it, and the
+>    wrapper's reconnect-and-retry replays a statement outside the dead transaction.
 > 2. **A seen nonce returns the existing photo only when that photo belongs to the same device.** The
 >    signature has already been verified at that point, so the honest reading of a repeated record is
 >    a client retrying an upload whose response was lost — and today's duplicate-`photoId` path already
@@ -86,14 +89,17 @@ it went in the same window as the app release.
 ## Verification
 
 Run here: `npx tsc --noEmit -p tsconfig.json` clean; `ts-standard` clean on the new files, with only
-pre-existing findings left in `create.ts`; `tests/device-bound-capture.js` 44 passing after the formal review's patches (21 at first commit) — canonical bytes
+pre-existing findings left in `create.ts`; `tests/device-bound-capture.js` 48 passing after the formal review's patches and the Block 4 second opinion (21 at first commit) — canonical bytes
 compared against a transcription of the app's own template and hand-rolled ipad/opad construction (not
 this repo's helper), RFC 4231 case 2, every refusal path asserting that no insert reached the database,
-and the success path asserting exactly one statement containing both inserts and no `BEGIN`. Four of those cases
-(soft-deleted replay, case-folded anchor lookup, refusal logging, cleanup on refusal) were re-run against the
-pre-fix sources with the fixes reverted and fail there, so they pin behaviour rather than restating it.
+and the success path asserting exactly one statement containing both inserts and no `BEGIN`. Seven of those cases
+(soft-deleted replay, case-folded anchor lookup, refusal logging, cleanup on refusal, the nonce conflict in
+each of its three reporting shapes, and the post-commit-failure path) were re-run against the pre-fix sources
+with the fixes reverted and fail there, so they pin behaviour rather than restating it. Mutation checks from
+the second opinion are recorded as gaps closed after the fact: `ON CONFLICT DO NOTHING` on the nonce insert
+and an unasserted `outcome.written` both kept the older suite green.
 `DEPLOY_ENV=test npx cdk synth` clean; `ts-standard` findings in `create.ts` unchanged at 13 pre-existing.
-`npm test` after this round: 473 passing, 6 failing — the five documented `getSeasonBoundaries` timezone failures plus
+`npm test` after this round: 477 passing, 6 failing — the five documented `getSeasonBoundaries` timezone failures plus
 `edge-detail-truthfulness › names production when nothing is configured`, reproduced with these changes
 reverted: it fails whenever the gitignored-but-tracked `bucket.gen.js` supplies a bucket, so the
 fallback warning it asserts never fires. Unrelated to this ticket.
@@ -117,6 +123,14 @@ installed app builds start failing `createPhoto` the moment this schema is live 
 
 ```bash
 npx sequelize db:migrate:undo --env test   # undoes CaptureNonces, then DeviceSecrets
+```
+
+After migrating, confirm the names this change's error handling and rollback depend on:
+
+```bash
+psql "$DATABASE_URL" -c "SELECT conname FROM pg_constraint WHERE conrelid = '\"CaptureNonces\"'::regclass;"
+# expect CaptureNonces_pkey — create.ts classifies a nonce conflict by that relation name
+psql "$DATABASE_URL" -c '\d "CaptureNonces"'                      # expect idx_CaptureNonces_createdAt
 ```
 
 `down()` on `20261204120000-create-device-secrets.js` drops the table that holds the only copy of every
@@ -205,3 +219,7 @@ Four lenses (blind-hunter, edge-case, verification-gap, intent-alignment) on the
 - [x] [Review][Defer] Some acceptance claims exist only as prose (low) [criterion 4's foreign-row variant, criterion 8's "fails before / passes after" demonstration] — deferred: partly closed by 294b2d3's committed cross-device cases; the remainder is ticket prose about how verification was demonstrated.
 
 **Rejected:** R19 `false` — the claim that `serverless-postgres` `clean()` releases our pooled connection is refuted by its own source (`node_modules/serverless-postgres/src/index.js:140`): it counts backends for the database and kills *surplus* ones, never ours; the shedding loss it would cause is real and is captured separately as F3.
+
+### Addendum — a defect this review's own patch round introduced (2026-12-05)
+
+- [x] [Review][Patch] Table rename left the 23505 classifier naming a relation that no longer exists (high) [`lambda-fns/controllers/photos/create.ts:344`, `tests/device-bound-capture.js`] — found by the walkthrough's second opinion on Block 4, not by this review. Renaming `capture_nonces` → `CaptureNonces` updated every SQL string but not the classification literal, so the nonce-race branch could never fire in production: a concurrent double-submit, or the wrapper's re-send of a committed INSERT after a connection error, returned a raw Postgres error to the client and was logged as an ordinary refusal. The test that appeared to cover it used a fabricated constraint name (`capture_nonces_pkey`), and fixing only the code turns the suite red — the fixture had to be corrected too. Fixed with the real relation name, case-insensitive matching against `constraint`/`table`/message, three pinned error shapes, plus new cases pinning that the nonce insert stays unconditional (`ON CONFLICT DO NOTHING` previously kept the suite green while committing a photo with no fresh nonce) and that a post-commit failure is not logged as a refusal. Lesson recorded: a rename is only complete when the literals that *describe* the relation are updated too, and a fixture must use the name the database actually generates.
