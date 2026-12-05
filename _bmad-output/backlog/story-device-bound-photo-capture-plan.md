@@ -130,3 +130,15 @@ installed app builds start failing `createPhoto` the moment this schema is live 
   `lat`/`lon` are unsigned; nothing caps volume. Recorded in the ticket's Boundaries and in
   `_bmad-output/deferred-work.md`; no code change authorized for these, since each needs an app-side
   signing change or would break the offline retry queue.
+- 2026-12-05, third review — a probe agent driving the real controller with a stubbed DB and hostile
+  inputs (runtime evidence, not reading). The gate held: no uuid shape reaches an insert, uppercase uuids
+  are separate anchor rows rather than collisions, every malformed `capturedAt` was refused, 20 malformed
+  hmacs returned false without reaching `timingSafeEqual`, malformed stored anchors refuse cleanly, and a
+  caller that never verified produced only a connect + one SELECT. It did reproduce the anchor takeover
+  end to end (register over a victim uuid → self-signed create accepted), and found two things we authored:
+  `capturePhotoHash` had no upper bound and was echoed whole into the accept log line — a 200 KB hash gave
+  one request a 273 KB log write. Both fixed here: hash bounded through SHA-512 (`MAX_HASH_BYTES`), log line
+  truncated to 16 base64 chars. Three new cases in `tests/device-bound-capture.js` (file now 28 passing) and
+  all three fail against the stashed pre-fix sources; typecheck clean, ts-standard findings unchanged (13).
+  Also surfaced here: `deletePhoto` has no ownership check — user decision 2026-12-04 is that this is
+  acceptable, recorded as DECLINED in `_bmad-output/deferred-work.md` so it is not re-filed.

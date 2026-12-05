@@ -65,3 +65,11 @@ Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-04T19:51:31-
 - Action: User accepted Block 2 · Broad strokes and asked for the record updates to be committed now.
 - Result: Committed as a docs-only follow-up on main (unpushed): ticket Boundaries + Notes wording line, plan Review section, two deferred-work entries, Block 2's scope paragraph, log entries 5–6. No code in that commit; suite state unchanged from 294b2d3 (453 passing / 6 failing baseline).
 - Next: Block 3 · The gate: who may write at all is now current.
+
+## 8 — Block 3 · The gate — runtime probe; two self-authored fixes
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-04T22:01:57-05:00
+
+- Action: Second opinion at Block 3 by a probe agent with runtime evidence. Gate held (uuid shapes, wire values, hmac robustness, malformed anchors, no pre-verification writes); takeover reproduced end to end; presign reaches SEO sidecar keys.
+- Fixed here because self-authored: `MAX_HASH_BYTES` ceiling on `capturePhotoHash` and truncated hash in the accept log line. Three new tests; all three fail against stashed pre-fix sources. File 28 passing; full suite 457 passing / 6 failing (baseline); tsc clean; ts-standard findings unchanged at 13.
+- Recorded not coded: presign entry sharpened to name sidecar/SEO poisoning; new DECLINED entry for `deletePhoto`'s missing ownership check per user decision 2026-12-04. Block 3 stays open pending acceptance.

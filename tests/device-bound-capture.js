@@ -41,7 +41,7 @@ const realWatchDefault = watchModule.default
 const createPhoto = require('../lambda-fns/controllers/photos/create.ts').default
 const registerDeviceSecret = require('../lambda-fns/controllers/devices/registerDeviceSecret.ts').default
 const psql = require('../lambda-fns/psql.ts').default
-const { canonicalCaptureBytes, verifyCaptureHmac } = require('../lambda-fns/utilities/captureRecord.ts')
+const { canonicalCaptureBytes, verifyCaptureHmac, buildCaptureRecord } = require('../lambda-fns/utilities/captureRecord.ts')
 
 const PHOTO_ID = '3f2a7c1d-9b4e-4a56-8d2f-1c3b5a7e9d01'
 const DEVICE_UUID = '8f2a1111-2222-4333-8444-555566667777'
@@ -204,6 +204,27 @@ describe('capture record — HMAC verification', () => {
     expect(verifyCaptureHmac({ secret, canonical, hmacB64: 'not base64!!' })).to.equal(false)
     expect(verifyCaptureHmac({ secret, canonical, hmacB64: good.slice(0, 20) })).to.equal(false)
     expect(verifyCaptureHmac({ secret, canonical, hmacB64: undefined })).to.equal(false)
+  })
+})
+
+describe('capture record — hash bounds', () => {
+  const withHash = (photoHash) =>
+    buildCaptureRecord({ photoId: PHOTO_ID, nonce: NONCE, capturedAt: CAPTURED_AT, photoHash, video: false })
+
+  it('accepts a SHA-256 digest and anything up to SHA-512', () => {
+    for (const bytes of [32, 64]) {
+      const photoHash = Buffer.alloc(bytes, 5).toString('base64')
+      const record = withHash(photoHash)
+      expect(record, `a ${bytes}-byte digest must be accepted`).to.not.equal(null)
+      expect(record.photoHash).to.equal(photoHash)
+    }
+  })
+
+  it('refuses a hash that is not a plausible digest — too short, or sized by the caller', () => {
+    expect(withHash(Buffer.alloc(31, 5).toString('base64'))).to.equal(null)
+    expect(withHash(Buffer.alloc(65, 5).toString('base64'))).to.equal(null)
+    expect(withHash(Buffer.alloc(200 * 1024, 8).toString('base64'))).to.equal(null)
+    expect(withHash('not base64!!')).to.equal(null)
   })
 })
 
@@ -387,6 +408,30 @@ describe('createPhoto — device-bound verification', () => {
     const sql = stubPsql()
     await expectRejection(createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, true, sign({ video: false })), /signature mismatch/)
     expect(wroteAnything(sql)).to.equal(false)
+  })
+
+  it('rejects a capture whose photoHash is sized by the caller, and writes nothing', async () => {
+    const sql = stubPsql()
+    const huge = Buffer.alloc(200 * 1024, 8).toString('base64')
+    await expectRejection(createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign({ photoHash: huge })), /Malformed capture record/)
+    expect(wroteAnything(sql)).to.equal(false)
+  })
+
+  it('keeps the accept log line bounded at the largest hash we allow', async () => {
+    stubPsql()
+    const logs = []
+    patch(console, 'log', (...args) => { logs.push(args) })
+
+    const biggest = Buffer.alloc(64, 11).toString('base64')
+    const photo = await createPhoto(PHOTO_ID, DEVICE_UUID, 34.05, -118.25, false, sign({ photoHash: biggest }))
+
+    expect(photo.id).to.equal(PHOTO_ID)
+    const entry = logs.find((args) => args[0] === 'capture verified')
+    const line = JSON.stringify(entry ?? [])
+    expect(entry, 'the accept path must log the capture it verified').to.not.equal(undefined)
+    expect(entry[1].photoHash).to.have.lengthOf(16)
+    expect(line).to.not.include(biggest)
+    expect(line.length).to.be.below(400)
   })
 
   it('never sends the secret or the hmac anywhere but the signature check', async () => {
