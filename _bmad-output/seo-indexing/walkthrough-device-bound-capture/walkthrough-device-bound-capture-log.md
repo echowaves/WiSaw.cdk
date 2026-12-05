@@ -152,3 +152,17 @@ Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T09:27:00-
 
 - Action: Blocks 7 and 8 closed 2026-12-05 in commit 140c362. Block 8's silently-null resolver failure mode is now pinned by the review round's wiring cases; the deployed schema carrying the required args stays a live-stack check.
 - Next: Block 9 (periphery: tests, migrations, records) is now CURRENT. Note the standing scribe agent failed on a model error; these three entries were written by a replacement.
+
+## 20 — Scribe handoff recorded
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T09:27:20-05:00
+
+- Note: The standing scribe agent was lost to a model error after entry 16, so entries 17 onward were written by a replacement scribe.
+- Result: Nothing about entries 1–19 changed; the log remains append-only.
+
+## 21 — Blocks 6, 7 and 8 accepted and logged; Block 9 remaining
+
+Session: bbebfa3c-af7f-470d-9d16-15159eaff9bc · Timestamp: 2026-12-05T09:27:20-05:00
+
+- Action: Blocks 6, 7 and 8 accepted and logged on 2026-12-05 (entries 17–19).
+- Next: Remaining in the walkthrough is Block 9 (periphery — tests, migrations, records), plus closing the operator leg: both migrations per environment, deploy, then one photo, one video, a repeat create and an unregistered refusal against the live test stack.
