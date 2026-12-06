@@ -49,3 +49,22 @@ pinned by a test); `consumeChallenge` dropped its dead `$2` param; the challenge
 comment now names the real pruning mechanism (opportunistic on issuance). `node-app-attest@2.2.0`
 under Lambda Node 22 remains open in WiSaw's `_bmad-output/initiative-feed-targeting-from-lists/deferred-work.md`
 with the settling check named.
+
+## Second-opinion hardening (2026-12-06, walkthrough block 5)
+
+`recordDeviceAttestation` now validates the iOS `keyId` (base64url charset, ≤128 chars,
+`ATTESTATION_KEY_ID_RE` in `_attestation.ts`) at the mutation entry, before the challenge
+is consumed — a malformed keyId no longer burns the device's single-use nonce. Pinned by
+the "refuses an out-of-contract keyId before verification or any write" test. Commit
+`476b588`. The second-opinion audit's other six findings are known/deliberate; see
+WiSaw's walkthrough review log.
+
+## Deferred items resolved (2026-12-06)
+
+- `node-app-attest@2.2.0` under Lambda Node 22: CONFIRMED WORKING. `require('node-app-attest')`
+  resolves on v22.23.5 and the full attestation suite (23 tests, including the env-guard
+  smoke test that executes the real require) passes under `npx node@22`. The package's
+  `engines: >=24` is over-conservative; its deps all declare >=22.12.
+- App Attest environment entitlement: Apple's entitlement reference states distributed
+  builds (TestFlight/App Store/Enterprise) ignore the entitlement value and use production,
+  so the plugin's unconditional `development` is safe.
