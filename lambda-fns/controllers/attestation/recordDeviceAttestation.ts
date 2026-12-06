@@ -2,6 +2,7 @@ import psql from '../../psql'
 import { assertValidUuid } from '../../utilities/assertValidUuid'
 
 import {
+  ATTESTATION_KEY_ID_RE,
   ATTESTATION_NONCE_RE,
   decodeAttestationBytes,
   derivePlayRequestHash,
@@ -60,6 +61,7 @@ async function verifyAndRecord (
 
   if (platform === 'ios') {
     if (keyId === null || keyId === '') throw new Error('iOS attestation requires a keyId')
+    if (!ATTESTATION_KEY_ID_RE.test(keyId)) throw new Error('Invalid attestation keyId format')
     const apple = await verifyAppleAttestation(attestationBytes, nonce, keyId)
     publicKey = apple.publicKey
     environment = apple.environment
@@ -99,6 +101,13 @@ export default async function main (
   assertValidUuid(uuid, 'uuid')
   const normalizedPlatform = normalizePlatform(platform)
   const attestationBytes = decodeAttestationBytes(attestation)
+
+  // keyId is validated BEFORE the challenge is consumed: a malformed keyId must not
+  // burn the device's single-use nonce — the device retries with its challenge intact.
+  if (normalizedPlatform === 'ios') {
+    if (keyId === null || keyId === '') throw new Error('iOS attestation requires a keyId')
+    if (!ATTESTATION_KEY_ID_RE.test(keyId)) throw new Error('Invalid attestation keyId format')
+  }
 
   await consumeChallenge(uuid, normalizedPlatform, nonce)
 

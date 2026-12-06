@@ -10,6 +10,11 @@ export const ATTESTATION_CHALLENGE_TTL_MS = 10 * 60 * 1000
 // base64url of a 32-byte random nonce — the exact shape getAttestationChallenge mints.
 export const ATTESTATION_NONCE_RE = /^[A-Za-z0-9_-]{43}$/
 
+// The App Attest key id is an opaque identifier the module hands back and the app
+// persists. Cap charset and length so a caller cannot park arbitrary strings in
+// DeviceAttestations.keyId — the follow-up assertion-binding epic trusts that column.
+export const ATTESTATION_KEY_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+
 // Attestation proofs are CBOR (App Attest) or JWT (Play Integrity), a few KB at most.
 // Anything beyond this cap is not a real proof — bound the buffer before doing more with it.
 export const ATTESTATION_MAX_BYTES = 32 * 1024

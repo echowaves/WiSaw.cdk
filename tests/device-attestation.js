@@ -251,6 +251,20 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     expect(rejected).to.equal(true)
   })
 
+  it('refuses an out-of-contract keyId before verification or any write', async () => {
+    const sql = stubPsql()
+    const proof = crypto.randomBytes(400).toString('base64')
+    let rejected = false
+    try {
+      await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, 'x'.repeat(200))
+    } catch { rejected = true }
+    expect(rejected).to.equal(true)
+    // Rejected on format alone — the nonce survives for the device's own retry.
+    const consume = sql.find(({ statement }) => /UPDATE "AttestationChallenges"/i.test(statement))
+    expect(consume).to.be.a('undefined')
+    expect(wroteRecord(sql)).to.equal(false)
+  })
+
   it('never records a device when the platform verifier rejects the proof', async () => {
     const sql = stubPsql()
     patch(verifyModule, 'verifyAppleAttestation', async () => {
