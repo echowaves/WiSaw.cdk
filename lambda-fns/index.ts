@@ -68,7 +68,6 @@ import unwatchPhoto from './controllers/photos/unwatch'
 import watchPhoto from './controllers/photos/watch'
 
 import registerSecret from './controllers/secrets/register'
-import registerDeviceSecret from './controllers/devices/registerDeviceSecret'
 
 import acceptFriendshipRequest from './controllers/friendships/acceptFriendshipRequest'
 import createFriendship from './controllers/friendships/createFriendship'
@@ -76,6 +75,8 @@ import deleteFriendship from './controllers/friendships/delete'
 
 import updateSecret from './controllers/secrets/update'
 import notifyPhotoUploadComplete from './controllers/photos/_notifyPhotoUploadComplete'
+import getAttestationChallenge from './controllers/attestation/getChallenge'
+import recordDeviceAttestation from './controllers/attestation/recordDeviceAttestation'
 
 // import AbuseReport from './models/abuseReport'
 // import Photo from './models/photo'
@@ -100,10 +101,6 @@ interface AppSyncEvent {
     description: string
     commentId: bigint
     video: boolean
-    captureNonce: string
-    captureCapturedAt: number
-    capturePhotoHash: string
-    captureHmac: string
     width: number
     height: number
     assetKey: string
@@ -113,6 +110,10 @@ interface AppSyncEvent {
     newSecret: string
     friendshipUuid: string
     invitedByUuid: string
+    platform: string
+    nonce: string
+    attestation: string
+    keyId?: string | null
     waveUuid: string
     name: string
     radius: number
@@ -261,14 +262,15 @@ const mutationHandlers: Record<string, HandlerDefinition> = {
   },
   createPhoto: {
     resolver: createPhoto,
-    // The signed capture record rides as one object rather than four positional args, so a missing
-    // field cannot silently shift the arguments behind it. (width/height were never read here.)
-    getArgs: (args) => [args.photoId, args.uuid, args.lat, args.lon, args.video, {
-      nonce: args.captureNonce,
-      capturedAt: args.captureCapturedAt,
-      photoHash: args.capturePhotoHash,
-      hmac: args.captureHmac
-    }]
+    getArgs: (args) => [args.photoId, args.uuid, args.lat, args.lon, args.video, args.width, args.height]
+  },
+  getAttestationChallenge: {
+    resolver: getAttestationChallenge,
+    getArgs: (args) => [args.uuid, args.platform]
+  },
+  recordDeviceAttestation: {
+    resolver: recordDeviceAttestation,
+    getArgs: (args) => [args.uuid, args.platform, args.nonce, args.attestation, args.keyId]
   },
   watchPhoto: {
     resolver: watchPhoto,
@@ -293,10 +295,6 @@ const mutationHandlers: Record<string, HandlerDefinition> = {
   registerSecret: {
     resolver: registerSecret,
     getArgs: (args) => [args.uuid, args.nickName, args.secret]
-  },
-  registerDeviceSecret: {
-    resolver: registerDeviceSecret,
-    getArgs: (args) => [args.uuid, args.secret]
   },
   updateSecret: {
     resolver: updateSecret,

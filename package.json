@@ -69,6 +69,7 @@
     "constructs": "10.5.1",
     "dayjs": "1.11.21",
     "global": "4.4.0",
+    "node-app-attest": "2.2.0",
     "node-fetch": "3.3.2",
     "serverless-postgres": "2.1.2",
     "sharp": "0.34.5",

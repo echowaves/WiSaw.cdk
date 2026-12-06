@@ -41,7 +41,6 @@ export function createResolvers (scope: Construct, api: appsync.GraphqlApi, lamb
     { typeName: 'Mutation', fieldName: 'createComment' },
     { typeName: 'Mutation', fieldName: 'deleteComment' },
     { typeName: 'Mutation', fieldName: 'registerSecret' },
-    { typeName: 'Mutation', fieldName: 'registerDeviceSecret' },
     { typeName: 'Mutation', fieldName: 'updateSecret' },
     { typeName: 'Mutation', fieldName: 'createFriendship' },
     { typeName: 'Mutation', fieldName: 'acceptFriendshipRequest' },
@@ -63,6 +62,8 @@ export function createResolvers (scope: Construct, api: appsync.GraphqlApi, lamb
     { typeName: 'Mutation', fieldName: 'reportWavePhoto' },
     { typeName: 'Mutation', fieldName: 'dismissWaveReport' },
     { typeName: 'Mutation', fieldName: 'banUserFromWave' },
+    { typeName: 'Mutation', fieldName: 'getAttestationChallenge' },
+    { typeName: 'Mutation', fieldName: 'recordDeviceAttestation' },
     { typeName: 'Mutation', fieldName: '_notifyPhotoUploadComplete' }
   ]
 

@@ -1,0 +1,154 @@
+import { createSign } from 'crypto'
+
+import { base64Equals } from './_attestation'
+
+// Apple's App Attest protocol verifier. Kept in its own module so the record
+// controller stays small and tests can stub the two platform verifications.
+export async function verifyAppleAttestation (
+  attestation: Buffer,
+  challenge: string,
+  keyId: string
+): Promise<{ environment: string, publicKey: string }> {
+  // Lazy require: node-app-attest is ESM-only and pulling it in at module load would
+  // slow every Lambda cold start that never attests.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { verifyAttestation } = require('node-app-attest')
+  const teamId = process.env.APP_ATTEST_TEAM_ID ?? ''
+  const bundleId = process.env.APP_ATTEST_BUNDLE_ID ?? ''
+  if (teamId === '' || bundleId === '') {
+    throw new Error('App Attest verification is not configured')
+  }
+
+  const result = verifyAttestation({
+    attestation,
+    challenge,
+    keyId,
+    bundleIdentifier: bundleId,
+    teamIdentifier: teamId,
+    // Sandbox attestations come from development-signed builds only; prod
+    // deployments leave this off (Apple ignores the environment entitlement for
+    // distributed builds regardless).
+    allowDevelopmentEnvironment: process.env.APP_ATTEST_ALLOW_DEVELOPMENT === 'true'
+  })
+
+  return { environment: result.environment, publicKey: result.publicKey }
+}
+
+const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
+const GOOGLE_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity'
+// A decoded Play Integrity token this far from Date.now() at verification time is
+// not evidence about "now" — defense in depth only: freshness against the challenge's
+// issuance time is not tracked, and a stale token cannot help an attacker anyway,
+// since it must echo the request hash of the current single-use nonce.
+const PLAY_TOKEN_MAX_SKEW_MS = 15 * 60 * 1000
+
+function base64url (input: Buffer | string): string {
+  return Buffer.from(input).toString('base64url')
+}
+
+// Hand-rolled RS256 service-account JWT — the same self-signed assertion Google's
+// OAuth2 token endpoint accepts. Avoids pulling a JWT library in for one call site.
+async function mintGoogleAccessToken (serviceAccount: any): Promise<string> {
+  const now = Math.floor(Date.now() / 1000)
+  const header = base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))
+  const claims = base64url(
+    JSON.stringify({
+      iss: serviceAccount.client_email,
+      scope: GOOGLE_INTEGRITY_SCOPE,
+      aud: GOOGLE_OAUTH_TOKEN_URL,
+      exp: now + 3600,
+      iat: now
+    })
+  )
+  const signer = createSign('RSA-SHA256')
+  signer.update(`${header}.${claims}`)
+  const signature = signer.sign(serviceAccount.private_key).toString('base64url')
+
+  const response = await fetch(GOOGLE_OAUTH_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: `${header}.${claims}.${signature}`
+    })
+  })
+  const json: any = await response.json()
+  if (!response.ok || typeof json.access_token !== 'string' || json.access_token === '') {
+    throw new Error('Google OAuth token request failed')
+  }
+  return json.access_token
+}
+
+export async function verifyPlayIntegrityToken (
+  token: string,
+  expectedRequestHash: string
+): Promise<{ appRecognitionVerdict: string, deviceRecognitionVerdict: string[] }> {
+  const serviceAccountJson = process.env.GOOGLE_SERVICE_ACCOUNT_JSON ?? ''
+  const packageName = process.env.PLAY_INTEGRITY_PACKAGE_NAME ?? ''
+  if (serviceAccountJson === '' || packageName === '') {
+    throw new Error('Play Integrity verification is not configured')
+  }
+  const serviceAccount = JSON.parse(serviceAccountJson)
+
+  const accessToken = await mintGoogleAccessToken(serviceAccount)
+  const response = await fetch(
+    `https://playintegrity.googleapis.com/v1/${encodeURIComponent(packageName)}:decodeIntegrityToken`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${accessToken}`
+      },
+      body: JSON.stringify({ integrityToken: token })
+    }
+  )
+  if (!response.ok) {
+    throw new Error('Play Integrity decode failed')
+  }
+
+  const json: any = await response.json()
+  const payload = json.tokenPayloadExternal ?? {}
+  return assertPlayPayload(payload, expectedRequestHash, packageName)
+}
+
+export function assertPlayPayload (
+  payload: any,
+  expectedRequestHash: string,
+  packageName: string
+): { appRecognitionVerdict: string, deviceRecognitionVerdict: string[] } {
+  const requestDetails = payload.requestDetails ?? {}
+  const appRecognitionVerdict = payload.appIntegrity?.appRecognitionVerdict ?? ''
+  const deviceRecognitionVerdict: string[] =
+    payload.deviceIntegrity?.deviceRecognitionVerdict ?? []
+
+  if (requestDetails.requestPackageName !== packageName) {
+    throw new Error('Play Integrity token was not minted for this app')
+  }
+  // Binding check: the token must have been minted for the challenge we issued.
+  // Google echoes the request hash back (as `requestHash`, and in some responses
+  // as `nonce`); either spelling of the same base64 verifies.
+  const echoOk =
+    base64Equals(requestDetails.requestHash ?? '', expectedRequestHash) ||
+    base64Equals(requestDetails.nonce ?? '', expectedRequestHash)
+  if (!echoOk) {
+    throw new Error('Play Integrity token does not match the challenge')
+  }
+  const timestampMs = Number(requestDetails.timestampMillis)
+  if (!Number.isFinite(timestampMs) || Math.abs(Date.now() - timestampMs) > PLAY_TOKEN_MAX_SKEW_MS) {
+    throw new Error('Play Integrity token is outside the freshness window')
+  }
+  if (
+    appRecognitionVerdict !== 'PLAY_RECOGNIZED' &&
+    appRecognitionVerdict !== 'RECOGNIZED'
+  ) {
+    throw new Error('Play Integrity app recognition verdict failed')
+  }
+  const genuineDevice =
+    deviceRecognitionVerdict.includes('MEETS_DEVICE_INTEGRITY') ||
+    deviceRecognitionVerdict.includes('MEETS_STRONG_INTEGRITY')
+  if (!genuineDevice) {
+    throw new Error('Play Integrity device verdict failed')
+  }
+
+  return { appRecognitionVerdict, deviceRecognitionVerdict }
+}
