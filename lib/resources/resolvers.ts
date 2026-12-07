@@ -64,6 +64,7 @@ export function createResolvers (scope: Construct, api: appsync.GraphqlApi, lamb
     { typeName: 'Mutation', fieldName: 'banUserFromWave' },
     { typeName: 'Mutation', fieldName: 'getAttestationChallenge' },
     { typeName: 'Mutation', fieldName: 'recordDeviceAttestation' },
+    { typeName: 'Mutation', fieldName: 'revokeDeviceAttestation' },
     { typeName: 'Mutation', fieldName: '_notifyPhotoUploadComplete' }
   ]
 

@@ -44,3 +44,9 @@
 - **Some acceptance claims exist only as prose** (low) — The stash/restore proof was run and recorded in text; no committed artifact carries it. Deferred because: partly closed by 294b2d3's committed cross-device cases; the remainder is ticket prose about how verification was demonstrated.
 - **Base64 acceptance is stricter server-side than in the app** (low) — `lambda-fns/utilities/captureRecord.ts:51` requires an exact padded base64 round-trip; `base64ToBytes` in `../WiSaw/src/utils/deviceCredential.js:45` strips trailing `=` and validates only the alphabet. Latent while both sides emit padded base64. Deferred 2026-12-05 by user decision at Block 6's close: settle it deliberately (pin padded-only on the app side, or relax ours with a test) before any signing path changes format, rather than adjusting either side now.
 
+
+## Deferred from: paired plan attestation-reset-on-secret-change (2026-12-06, WiSaw side record)
+
+- source_plan: `_bmad-output/plan-attestation-reset-on-secret-change.md`
+  summary: `revokeDeviceAttestation` accepts any well-formed uuid with no device proof or auth — a dedicated auth/proof pass should revisit all three attestation mutations (`getAttestationChallenge`, `recordDeviceAttestation`, `revokeDeviceAttestation`) together.
+  evidence: The resolver validates uuid format only. Consistent with the current additive/trust-later model (nothing binds attestation to other mutations yet), low harm today (a wrongful revoke forces re-attestation), but destructive without proof once later epics trust attestations.

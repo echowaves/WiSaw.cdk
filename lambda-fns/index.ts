@@ -77,6 +77,7 @@ import updateSecret from './controllers/secrets/update'
 import notifyPhotoUploadComplete from './controllers/photos/_notifyPhotoUploadComplete'
 import getAttestationChallenge from './controllers/attestation/getChallenge'
 import recordDeviceAttestation from './controllers/attestation/recordDeviceAttestation'
+import revokeDeviceAttestation from './controllers/attestation/revokeDeviceAttestation'
 
 // import AbuseReport from './models/abuseReport'
 // import Photo from './models/photo'
@@ -271,6 +272,10 @@ const mutationHandlers: Record<string, HandlerDefinition> = {
   recordDeviceAttestation: {
     resolver: recordDeviceAttestation,
     getArgs: (args) => [args.uuid, args.platform, args.nonce, args.attestation, args.keyId]
+  },
+  revokeDeviceAttestation: {
+    resolver: revokeDeviceAttestation,
+    getArgs: (args) => [args.uuid]
   },
   watchPhoto: {
     resolver: watchPhoto,

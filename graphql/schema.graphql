@@ -561,6 +561,10 @@ type Mutation {
     keyId: String
   ): Boolean!
 
+  # Additive revocation: a secret set/reset invalidates the attestation for the
+  # identity being (re)bound or abandoned. Idempotent — true even with no row.
+  revokeDeviceAttestation(uuid: String!): Boolean!
+
   # Mutation triggers subscription - called by Lambda to notify clients
   _notifyPhotoUploadComplete(
     photoId: String!

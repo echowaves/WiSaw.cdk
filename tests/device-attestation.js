@@ -32,6 +32,7 @@ if (require.cache[pemPath] === undefined) {
 
 const getAttestationChallenge = require('../lambda-fns/controllers/attestation/getChallenge.ts').default
 const recordDeviceAttestation = require('../lambda-fns/controllers/attestation/recordDeviceAttestation.ts').default
+const revokeDeviceAttestation = require('../lambda-fns/controllers/attestation/revokeDeviceAttestation.ts').default
 const psql = require('../lambda-fns/psql.ts').default
 const attest = require('../lambda-fns/controllers/attestation/_attestation.ts')
 const { assertPlayPayload } = require('../lambda-fns/controllers/attestation/_verifyAttestation.ts')
@@ -320,28 +321,64 @@ describe('assertPlayPayload verdict checks', () => {
   })
 })
 
+describe('revokeDeviceAttestation', () => {
+  it('deletes every recorded attestation for the uuid, lower-cased', async () => {
+    const sql = stubPsql()
+    const result = await revokeDeviceAttestation(DEVICE_UUID.toUpperCase())
+
+    expect(result).to.equal(true)
+    const deleteStmt = sql.find(({ statement }) => /DELETE FROM "DeviceAttestations"/i.test(statement))
+    expect(deleteStmt).to.not.equal(undefined)
+    expect(deleteStmt.params).to.deep.equal([DEVICE_UUID.toLowerCase()])
+  })
+
+  it('is idempotent — a uuid with no recorded attestation still returns true', async () => {
+    stubPsql()
+    const result = await revokeDeviceAttestation(OTHER_UUID)
+    expect(result).to.equal(true)
+  })
+
+  it('rejects a malformed uuid before any write', async () => {
+    const sql = stubPsql()
+    let thrown
+    try { await revokeDeviceAttestation('not-a-uuid') } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+    expect(thrown.message).to.match(/Wrong UUID format for uuid/)
+    expect(sql.some(({ statement }) => /DELETE/i.test(statement))).to.equal(false)
+  })
+})
+
 describe('additive GraphQL wiring', () => {
   // nosemgrep: audit.security.audit-dynamic-file-path.user-controlled-file-path
   // False positive: paths use only __dirname + hardcoded relative paths, no user input.
   const read = (rel) => fs.readFileSync(path.resolve(__dirname, rel), 'utf8')
 
-  it('exposes both attest mutations on the Mutation type', () => {
+  it('exposes all three attestation mutations on the Mutation type', () => {
     const schema = read('../graphql/schema.graphql')
     expect(schema).to.contain('getAttestationChallenge(')
     expect(schema).to.contain('recordDeviceAttestation(')
+    expect(schema).to.contain('revokeDeviceAttestation(')
     expect(schema).to.contain('nonce: String!')
     expect(schema).to.contain('keyId: String')
   })
 
-  it('registers both resolvers and lambda handlers', () => {
+  it('registers all three resolvers and lambda handlers', () => {
     const resolvers = read('../lib/resources/resolvers.ts')
     expect(resolvers).to.contain("{ typeName: 'Mutation', fieldName: 'getAttestationChallenge' }")
     expect(resolvers).to.contain("{ typeName: 'Mutation', fieldName: 'recordDeviceAttestation' }")
+    expect(resolvers).to.contain("{ typeName: 'Mutation', fieldName: 'revokeDeviceAttestation' }")
 
     const index = read('../lambda-fns/index.ts')
     expect(index).to.contain("from './controllers/attestation/getChallenge'")
     expect(index).to.contain("from './controllers/attestation/recordDeviceAttestation'")
+    expect(index).to.contain("from './controllers/attestation/revokeDeviceAttestation'")
     expect(index).to.contain('getArgs: (args) => [args.uuid, args.platform, args.nonce, args.attestation, args.keyId]')
+    // A bare `getArgs: (args) => [args.uuid]` string is shared by several unrelated
+    // handlers, so anchor on the revoke entry's own block.
+    const revokeEntry = index.match(/revokeDeviceAttestation:\s*\{[\s\S]*?\}/)?.[0]
+    expect(revokeEntry).to.be.a('string')
+    expect(revokeEntry).to.contain('resolver: revokeDeviceAttestation')
+    expect(revokeEntry).to.contain('getArgs: (args) => [args.uuid]')
   })
 
   it('keeps the existing createPhoto contract untouched', () => {
