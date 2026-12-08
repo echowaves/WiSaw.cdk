@@ -44,3 +44,4 @@ __pycache__/
 
 # Written by `cdk synth` for the injector edge functions (lib/utilities/edgeMediaBucket.ts)
 lambda-fns/lambdas/injectMetaTagsLambdaFunction/bucket.gen.js
+wisaw-516915-4788b40eba38.json
