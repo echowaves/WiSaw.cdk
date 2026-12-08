@@ -2,6 +2,12 @@ import { createSign } from 'crypto'
 
 import { ATTESTATION_CHALLENGE_TTL_MS, base64Equals, normalizeAppAttestKeyId } from './_attestation'
 
+// Infrastructure failure (provider down, misconfigured env, network error) as
+// opposed to proof rejection: the record controller refunds the device's
+// single-use nonce on these, so a Google/Apple blip cannot burn it. Proof
+// rejections (bad signature, wrong verdict, stale token) stay plain Errors.
+export class AttestationInfraError extends Error {}
+
 // Apple's App Attest protocol verifier. Kept in its own module so the record
 // controller stays small and tests can stub the two platform verifications.
 export async function verifyAppleAttestation (
@@ -16,7 +22,7 @@ export async function verifyAppleAttestation (
   const teamId = process.env.APP_ATTEST_TEAM_ID ?? ''
   const bundleId = process.env.APP_ATTEST_BUNDLE_ID ?? ''
   if (teamId === '' || bundleId === '') {
-    throw new Error('App Attest verification is not configured')
+    throw new AttestationInfraError('App Attest verification is not configured')
   }
 
   const result = verifyAttestation({
@@ -70,17 +76,22 @@ async function mintGoogleAccessToken (serviceAccount: any): Promise<string> {
   signer.update(`${header}.${claims}`)
   const signature = signer.sign(serviceAccount.private_key).toString('base64url')
 
-  const response = await fetch(GOOGLE_OAUTH_TOKEN_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion: `${header}.${claims}.${signature}`
+  let response: Response
+  try {
+    response = await fetch(GOOGLE_OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion: `${header}.${claims}.${signature}`
+      })
     })
-  })
+  } catch {
+    throw new AttestationInfraError('Google OAuth token request failed')
+  }
   const json: any = await response.json()
   if (!response.ok || typeof json.access_token !== 'string' || json.access_token === '') {
-    throw new Error('Google OAuth token request failed')
+    throw new AttestationInfraError('Google OAuth token request failed')
   }
   return json.access_token
 }
@@ -92,24 +103,34 @@ export async function verifyPlayIntegrityToken (
   const serviceAccountJson = process.env.GOOGLE_SERVICE_ACCOUNT_JSON ?? ''
   const packageName = process.env.PLAY_INTEGRITY_PACKAGE_NAME ?? ''
   if (serviceAccountJson === '' || packageName === '') {
-    throw new Error('Play Integrity verification is not configured')
+    throw new AttestationInfraError('Play Integrity verification is not configured')
   }
-  const serviceAccount = JSON.parse(serviceAccountJson)
+  let serviceAccount: any
+  try {
+    serviceAccount = JSON.parse(serviceAccountJson)
+  } catch {
+    throw new AttestationInfraError('Play Integrity service account JSON is unparseable')
+  }
 
   const accessToken = await mintGoogleAccessToken(serviceAccount)
-  const response = await fetch(
-    `https://playintegrity.googleapis.com/v1/${encodeURIComponent(packageName)}:decodeIntegrityToken`,
-    {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${accessToken}`
-      },
-      body: JSON.stringify({ integrityToken: token })
-    }
-  )
+  let response: Response
+  try {
+    response = await fetch(
+      `https://playintegrity.googleapis.com/v1/${encodeURIComponent(packageName)}:decodeIntegrityToken`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${accessToken}`
+        },
+        body: JSON.stringify({ integrityToken: token })
+      }
+    )
+  } catch {
+    throw new AttestationInfraError('Play Integrity decode request failed')
+  }
   if (!response.ok) {
-    throw new Error('Play Integrity decode failed')
+    throw new AttestationInfraError('Play Integrity decode failed')
   }
 
   const json: any = await response.json()

@@ -91,6 +91,9 @@ function stubPsql (opts = {}) {
 const wroteRecord = (sql) =>
   sql.some(({ statement }) => /INSERT INTO "DeviceAttestations"/i.test(statement))
 
+const refundCount = (sql) =>
+  sql.filter(({ statement }) => /SET "consumedAt" = NULL/i.test(statement)).length
+
 afterEach(() => {
   // LIFO: a test that re-patches a property already patched by beforeEach must
   // unwind in reverse order, or the older patch's captured value wins and the
@@ -384,6 +387,48 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, KEY_ID) } catch { rejected = true }
     expect(rejected).to.equal(true)
     expect(wroteRecord(sql)).to.equal(false)
+    // A proof rejection keeps the nonce consumed — no refund statement.
+    expect(refundCount(sql)).to.equal(0)
+  })
+
+  it('refunds the nonce when verification fails on infrastructure, not on the proof', async () => {
+    const { AttestationInfraError } = require('../lambda-fns/controllers/attestation/_verifyAttestation.ts')
+    const sql = stubPsql()
+    patch(verifyModule, 'verifyAppleAttestation', async () => {
+      throw new AttestationInfraError('App Attest verification is not configured')
+    })
+    const proof = crypto.randomBytes(400).toString('base64')
+    let rejected = false
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, KEY_ID) } catch { rejected = true }
+    expect(rejected).to.equal(true)
+    // The client still sees a generic failure, but the consumed nonce is
+    // released so the device's retry is not blocked by a provider blip.
+    expect(refundCount(sql)).to.equal(1)
+    const refund = sql.find(({ statement }) => /SET "consumedAt" = NULL/i.test(statement))
+    expect(refund.params[0]).to.equal(NONCE)
+    expect(wroteRecord(sql)).to.equal(false)
+  })
+
+  it('a failing refund never turns an infra failure into a different contract break', async () => {
+    const { AttestationInfraError } = require('../lambda-fns/controllers/attestation/_verifyAttestation.ts')
+    const sql = stubPsql()
+    patch(psql, 'query', async (statement, params) => {
+      sql.push({ statement, params })
+      if (/UPDATE "AttestationChallenges"[\s\S]*RETURNING/i.test(statement)) {
+        return { rows: [{ uuid: DEVICE_UUID.toLowerCase(), platform: 'ios', expiresAt: String(Date.now() + 60000) }] }
+      }
+      if (/SET "consumedAt" = NULL/i.test(statement)) throw new Error('refund boom')
+      return { rows: [] }
+    })
+    patch(verifyModule, 'verifyAppleAttestation', async () => {
+      throw new AttestationInfraError('provider unreachable')
+    })
+    let thrown
+    try {
+      await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, crypto.randomBytes(400).toString('base64'), KEY_ID)
+    } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+    expect(thrown.message).to.equal('Device attestation could not be verified')
   })
 })
 

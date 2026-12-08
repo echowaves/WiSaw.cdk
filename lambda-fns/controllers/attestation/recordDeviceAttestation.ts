@@ -8,7 +8,7 @@ import {
   derivePlayRequestHash,
   normalizePlatform
 } from './_attestation'
-import { verifyAppleAttestation, verifyPlayIntegrityToken } from './_verifyAttestation'
+import { AttestationInfraError, verifyAppleAttestation, verifyPlayIntegrityToken } from './_verifyAttestation'
 
 interface ChallengeRow {
   uuid: string
@@ -119,6 +119,21 @@ export default async function main (
       platform: normalizedPlatform,
       reason: error instanceof Error ? error.message : String(error)
     })
+    // An infrastructure failure (provider down, misconfigured env, network
+    // error) is not the device's fault: refund the consumed nonce so the
+    // challenge survives for a retry. Proof rejections keep it consumed.
+    if (error instanceof AttestationInfraError) {
+      try {
+        await psql.query(
+          `UPDATE "AttestationChallenges" SET "consumedAt" = NULL WHERE "nonce" = $1`,
+          [nonce]
+        )
+      } catch (refundError) {
+        console.error('Attestation nonce refund failed', {
+          reason: refundError instanceof Error ? refundError.message : String(refundError)
+        })
+      }
+    }
     throw new Error('Device attestation could not be verified')
   }
 
