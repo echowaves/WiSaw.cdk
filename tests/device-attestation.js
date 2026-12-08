@@ -40,7 +40,10 @@ const { assertPlayPayload } = require('../lambda-fns/controllers/attestation/_ve
 const DEVICE_UUID = '8f2a1111-2222-4333-8444-555566667777'
 const OTHER_UUID = '7a1b2222-3333-4444-9555-666677778888'
 const NONCE = crypto.randomBytes(32).toString('base64url')
-const KEY_ID = crypto.randomBytes(64).toString('base64url')
+// Golden App Attest keyId: base64 of a 32-byte SHA-256 digest, standard alphabet
+// WITH padding — the exact shape DCAppAttestService.generateKey hands back and
+// node-app-attest compares by strict equality against digest('base64').
+const KEY_ID = crypto.createHash('sha256').update('golden-attestation-key-fixture').digest('base64')
 
 let restores = []
 const patch = (obj, name, value) => {
@@ -114,6 +117,29 @@ describe('attestation helpers', () => {
   it('derives the Play Integrity requestHash from the challenge deterministically', () => {
     const expected = crypto.createHash('sha256').update(NONCE, 'utf8').digest('base64')
     expect(attest.derivePlayRequestHash(NONCE)).to.equal(expected)
+  })
+
+  it('the keyId gate accepts the real App Attest shape and rejects junk', () => {
+    // The gate must accept what node-app-attest can verify: standard base64 of a
+    // 32-byte digest is 44 chars ending in '=' — the old base64url-only regex
+    // rejected every real keyId here.
+    expect(KEY_ID).to.have.lengthOf(44)
+    expect(KEY_ID.endsWith('=')).to.equal(true)
+    expect(KEY_ID).to.match(attest.ATTESTATION_KEY_ID_RE)
+    // Base64url spellings pass the gate too (normalizeAppAttestKeyId fixes the shape).
+    const url = KEY_ID.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    expect(url).to.match(attest.ATTESTATION_KEY_ID_RE)
+
+    expect(attest.ATTESTATION_KEY_ID_RE.test('not a keyId!')).to.equal(false)
+    expect(attest.ATTESTATION_KEY_ID_RE.test('../../etc/passwd')).to.equal(false)
+    expect(attest.ATTESTATION_KEY_ID_RE.test('x'.repeat(129))).to.equal(false)
+    expect(attest.ATTESTATION_KEY_ID_RE.test('')).to.equal(false)
+  })
+
+  it('normalizes either base64 spelling to the padded standard form node-app-attest compares', () => {
+    const url = KEY_ID.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    expect(attest.normalizeAppAttestKeyId(KEY_ID)).to.equal(KEY_ID)
+    expect(attest.normalizeAppAttestKeyId(url)).to.equal(KEY_ID)
   })
 
   it('base64Equals accepts either base64 spelling', () => {
@@ -260,6 +286,14 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
       await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, 'x'.repeat(200))
     } catch { rejected = true }
     expect(rejected).to.equal(true)
+
+    // A charset violation is refused the same way, before the nonce is touched.
+    let rejected2 = false
+    try {
+      await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, 'not a keyId!')
+    } catch { rejected2 = true }
+    expect(rejected2).to.equal(true)
+
     // Rejected on format alone — the nonce survives for the device's own retry.
     const consume = sql.find(({ statement }) => /UPDATE "AttestationChallenges"/i.test(statement))
     expect(consume).to.be.a('undefined')

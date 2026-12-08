@@ -1,6 +1,6 @@
 import { createSign } from 'crypto'
 
-import { base64Equals } from './_attestation'
+import { base64Equals, normalizeAppAttestKeyId } from './_attestation'
 
 // Apple's App Attest protocol verifier. Kept in its own module so the record
 // controller stays small and tests can stub the two platform verifications.
@@ -22,7 +22,9 @@ export async function verifyAppleAttestation (
   const result = verifyAttestation({
     attestation,
     challenge,
-    keyId,
+    // node-app-attest compares the keyId by strict equality against the padded
+    // standard base64 of the public-key hash — normalize either wire spelling.
+    keyId: normalizeAppAttestKeyId(keyId),
     bundleIdentifier: bundleId,
     teamIdentifier: teamId,
     // Sandbox attestations come from development-signed builds only; prod

@@ -10,14 +10,28 @@ export const ATTESTATION_CHALLENGE_TTL_MS = 10 * 60 * 1000
 // base64url of a 32-byte random nonce — the exact shape getAttestationChallenge mints.
 export const ATTESTATION_NONCE_RE = /^[A-Za-z0-9_-]{43}$/
 
-// The App Attest key id is an opaque identifier the module hands back and the app
-// persists. Cap charset and length so a caller cannot park arbitrary strings in
-// DeviceAttestations.keyId — the follow-up assertion-binding epic trusts that column.
-export const ATTESTATION_KEY_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+// The App Attest key id is DCAppAttestService's base64 of the SHA-256 digest of
+// the public key — standard alphabet WITH '=' padding, and node-app-attest compares
+// it by strict equality against digest('base64'). Base64url spellings (unpadded,
+// '-'/'_') are accepted too and normalized by normalizeAppAttestKeyId before the
+// library sees them. Cap charset and length so a caller cannot park arbitrary
+// strings in DeviceAttestations.keyId — the follow-up assertion-binding epic
+// trusts that column.
+export const ATTESTATION_KEY_ID_RE = /^[A-Za-z0-9+/_=-]{1,128}$/
 
 // Attestation proofs are CBOR (App Attest) or JWT (Play Integrity), a few KB at most.
 // Anything beyond this cap is not a real proof — bound the buffer before doing more with it.
 export const ATTESTATION_MAX_BYTES = 32 * 1024
+
+// Put a keyId into the exact shape node-app-attest compares it against: standard
+// base64 with padding (a 32-byte digest('base64') is 44 chars ending in '=').
+// Devices and stacks that hand back the base64url spelling (unpadded, '-'/'_')
+// are converted; an already-standard keyId is returned unchanged (44 % 4 === 0).
+export function normalizeAppAttestKeyId (keyId: string): string {
+  const standard = keyId.replace(/-/g, '+').replace(/_/g, '/')
+  const pad = standard.length % 4
+  return pad === 0 ? standard : standard + '='.repeat(4 - pad)
+}
 
 export function normalizePlatform (platform: string): 'ios' | 'android' {
   if (platform === 'ios' || platform === 'android') return platform
