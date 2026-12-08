@@ -1,6 +1,6 @@
 import { createSign } from 'crypto'
 
-import { base64Equals, normalizeAppAttestKeyId } from './_attestation'
+import { ATTESTATION_CHALLENGE_TTL_MS, base64Equals, normalizeAppAttestKeyId } from './_attestation'
 
 // Apple's App Attest protocol verifier. Kept in its own module so the record
 // controller stays small and tests can stub the two platform verifications.
@@ -38,11 +38,15 @@ export async function verifyAppleAttestation (
 
 const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
 const GOOGLE_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity'
-// A decoded Play Integrity token this far from Date.now() at verification time is
-// not evidence about "now" — defense in depth only: freshness against the challenge's
-// issuance time is not tracked, and a stale token cannot help an attacker anyway,
-// since it must echo the request hash of the current single-use nonce.
-const PLAY_TOKEN_MAX_SKEW_MS = 15 * 60 * 1000
+// Freshness against the challenge's issuance time is not tracked, and a stale
+// token cannot help an attacker anyway, since it must echo the request hash of
+// the current single-use nonce — this is defense in depth only.
+// Future-dated tokens: device clocks drift, allow a small window forward.
+const PLAY_TOKEN_MAX_FUTURE_MS = 2 * 60 * 1000
+// Past-dated tokens: the challenge that bound this token lives at most
+// ATTESTATION_CHALLENGE_TTL_MS (10 min), so anything older cannot be a
+// response to a live challenge — clamp to the TTL.
+const PLAY_TOKEN_MAX_PAST_MS = ATTESTATION_CHALLENGE_TTL_MS
 
 function base64url (input: Buffer | string): string {
   return Buffer.from(input).toString('base64url')
@@ -136,7 +140,8 @@ export function assertPlayPayload (
     throw new Error('Play Integrity token does not match the challenge')
   }
   const timestampMs = Number(requestDetails.timestampMillis)
-  if (!Number.isFinite(timestampMs) || Math.abs(Date.now() - timestampMs) > PLAY_TOKEN_MAX_SKEW_MS) {
+  const skew = Date.now() - timestampMs
+  if (!Number.isFinite(timestampMs) || skew > PLAY_TOKEN_MAX_PAST_MS || skew < -PLAY_TOKEN_MAX_FUTURE_MS) {
     throw new Error('Play Integrity token is outside the freshness window')
   }
   if (

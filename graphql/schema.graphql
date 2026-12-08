@@ -553,6 +553,10 @@ type Mutation {
     platform: String!
   ): String!
 
+  # Verification failure is a GraphQL error, never a false payload: clients
+  # should treat "returned true" as the only success signal and retry-by-relaunch
+  # on any error. (Boolean! is kept for the mutation-result shape shared with the
+  # other Boolean mutations.)
   recordDeviceAttestation(
     uuid: String!
     platform: String!

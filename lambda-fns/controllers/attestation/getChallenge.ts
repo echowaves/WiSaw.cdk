@@ -5,6 +5,7 @@ import { assertValidUuid } from '../../utilities/assertValidUuid'
 
 import {
   ATTESTATION_CHALLENGE_TTL_MS,
+  ATTESTATION_MAX_LIVE_CHALLENGES,
   normalizePlatform,
   pruneExpiredAttestationChallenges
 } from './_attestation'
@@ -17,6 +18,15 @@ export default async function main (uuid: string, platform: string): Promise<str
 
   assertValidUuid(uuid, 'uuid')
   const normalizedPlatform = normalizePlatform(platform)
+
+  const live = await psql.query(
+    `SELECT COUNT(*)::int AS "count" FROM "AttestationChallenges"
+      WHERE "uuid" = $1 AND "platform" = $2 AND "consumedAt" IS NULL AND "expiresAt" > $3`,
+    [uuid.toLowerCase(), normalizedPlatform, Date.now()]
+  )
+  if (Number(live.rows[0]?.count ?? 0) >= ATTESTATION_MAX_LIVE_CHALLENGES) {
+    throw new Error('Too many live attestation challenges for this device')
+  }
 
   const nonce = randomBytes(32).toString('base64url')
   const now = Date.now()

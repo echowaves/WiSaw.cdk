@@ -7,6 +7,12 @@ import psql from '../../psql'
 // without leaving a wide replay window open.
 export const ATTESTATION_CHALLENGE_TTL_MS = 10 * 60 * 1000
 
+// A device only ever needs one live challenge at a time (fetch, attest, record
+// in one launch). The cap is a abuse bound on issuance, not a functional limit:
+// an orphaned row (app killed between fetch and record) expires after the TTL
+// and the cap query below ignores it.
+export const ATTESTATION_MAX_LIVE_CHALLENGES = 3
+
 // base64url of a 32-byte random nonce — the exact shape getAttestationChallenge mints.
 export const ATTESTATION_NONCE_RE = /^[A-Za-z0-9_-]{43}$/
 

@@ -73,6 +73,9 @@ function stubPsql (opts = {}) {
     if (/INSERT INTO "AttestationChallenges"/i.test(statement)) {
       return { rows: [] }
     }
+    if (/SELECT COUNT\(\*\).*FROM "AttestationChallenges"/is.test(statement)) {
+      return { rows: [{ count: opts.liveChallenges ?? 0 }] }
+    }
     if (/DELETE FROM "AttestationChallenges"/i.test(statement)) {
       if (opts.purgeError) throw new Error('purge boom')
       return { rows: [] }
@@ -176,10 +179,59 @@ describe('getAttestationChallenge', () => {
     expect(sql.some(({ statement }) => /INSERT/i.test(statement))).to.equal(false)
   })
 
+  it('caps live challenges per device — a flooded uuid cannot grow the table without bound', async () => {
+    const sql = stubPsql({ liveChallenges: 3 })
+    let rejected = false
+    try { await getAttestationChallenge(DEVICE_UUID, 'ios') } catch (error) {
+      expect(String(error)).to.match(/Too many live attestation challenges/)
+      rejected = true
+    }
+    expect(rejected).to.equal(true)
+    expect(sql.some(({ statement }) => /INSERT INTO "AttestationChallenges"/i.test(statement)))
+      .to.equal(false)
+  })
+
   it('survives a purge failure — challenge issuance never breaks on cleanup', async () => {
     stubPsql({ purgeError: true })
     const nonce = await getAttestationChallenge(DEVICE_UUID, 'android')
     expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
+  })
+})
+
+// Fixed cross-repo wire vectors — the app repo pins the same constants in
+// src/utils/__tests__/deviceAttestation.test.js (the Android wire-encoding block).
+// A one-sided change to either side fails one suite instead of shipping silently.
+const CONTRACT_CHALLENGE = 'attestation-contract-challenge-vector-2026'
+const CONTRACT_REQUEST_HASH = 'AP71/6eyDHVULnxdKgN0OTQNvCoei0gczx8joq5E/s4='
+const CONTRACT_JWT = 'eyJhbGciOiJFUzI1NiJ9.eyJub25jZSI6ImF0dGVzdGF0aW9uLWNvbnRyYWN0LWNoYWxsZW5nZS12ZWN0b3ItMjAyNiIsInRrIjoiZmFrZSJ9.c2hnLWZha2Utc2lnbmF0dXJlLXNlZ21lbnQ'
+// The app's stringToBase64Url output for CONTRACT_JWT (unpadded base64url — what
+// crosses the wire as `attestation` on the Android path).
+const CONTRACT_JWT_B64URL = 'ZXlKaGJHY2lPaUpGVXpJMU5pSjkuZXlKdWIyNWpaU0k2SW1GMGRHVnpkR0YwYVc5dUxXTnZiblJ5WVdOMExXTm9ZV3hzWlc1blpTMTJaV04wYjNJdE1qQXlOaUlzSW5Scklqb2labUZyWlNKOS5jMmhuTFdaaGEyVXRjMmxuYm1GMGRYSmxMWE5sWjIxbGJuUQ'
+
+describe('cross-repo Play Integrity wire contract', () => {
+  it('the request hash the app derives is exactly what this side expects', () => {
+    expect(attest.derivePlayRequestHash(CONTRACT_CHALLENGE)).to.equal(CONTRACT_REQUEST_HASH)
+  })
+
+  it('decodes the app\'s base64url wire encoding of a JWT byte-exactly, then round-trips utf8', () => {
+    const bytes = attest.decodeAttestationBytes(CONTRACT_JWT_B64URL)
+    expect(bytes.toString('utf8')).to.equal(CONTRACT_JWT)
+    // The record path hands the verifier exactly this utf8 string.
+    expect(bytes.toString('utf8').split('.')).to.have.lengthOf(3)
+  })
+
+  it('a payload echoing the shared vectors verifies against this side\'s hash', () => {
+    const payload = {
+      requestDetails: {
+        requestPackageName: 'com.echowaves.wisaw',
+        requestHash: CONTRACT_REQUEST_HASH,
+        timestampMillis: String(Date.now())
+      },
+      appIntegrity: { appRecognitionVerdict: 'PLAY_RECOGNIZED' },
+      deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] }
+    }
+    const verdict = assertPlayPayload(payload, attest.derivePlayRequestHash(CONTRACT_CHALLENGE), 'com.echowaves.wisaw')
+    expect(verdict.appRecognitionVerdict).to.equal('PLAY_RECOGNIZED')
   })
 })
 
@@ -220,6 +272,28 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     const record = sql.find(({ statement }) => /INSERT INTO "DeviceAttestations"/i.test(statement))
     expect(record.params[3]).to.equal('stub-pem')
     expect(record.params[4]).to.equal('production')
+  })
+
+  it('the success contract is true-or-error only — verification failures throw a generic reason', async () => {
+    // The schema documents this too: verification failure surfaces as a GraphQL
+    // error ("Device attestation could not be verified"), never a false payload,
+    // so a client that sees `false` is seeing a contract violation, not a reject.
+    stubPsql()
+    patch(verifyModule, 'verifyAppleAttestation', async () => {
+      throw new Error('bad signature')
+    })
+    let thrown
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID) } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+    expect(thrown.message).to.equal('Device attestation could not be verified')
+    expect(wroteRecord(stubPsql())).to.equal(false)
+
+    // And the resolver module has no `false` return anywhere.
+    const src = require('fs').readFileSync(
+      require('path').join(__dirname, '../lambda-fns/controllers/attestation/recordDeviceAttestation.ts'),
+      'utf8'
+    )
+    expect(/return\s+false/.test(src)).to.equal(false)
   })
 
   it('refuses an already-consumed or unknown nonce and writes nothing', async () => {
@@ -340,6 +414,12 @@ describe('assertPlayPayload verdict checks', () => {
     p = goodPayload(); p.requestDetails.timestampMillis = String(Date.now() - 30 * 60 * 1000)
     expect(() => assertPlayPayload(p, expectedHash, 'com.echowaves.wisaw')).to.throw(/freshness window/)
 
+    p = goodPayload(); p.requestDetails.timestampMillis = String(Date.now() + 3 * 60 * 1000)
+    expect(() => assertPlayPayload(p, expectedHash, 'com.echowaves.wisaw')).to.throw(/freshness window/)
+
+    p = goodPayload(); p.requestDetails.timestampMillis = String(Date.now() + 60 * 1000)
+    expect(() => assertPlayPayload(p, expectedHash, 'com.echowaves.wisaw')).to.not.throw()
+
     p = goodPayload(); p.deviceIntegrity.deviceRecognitionVerdict = ['UNRECOGNIZED']
     expect(() => assertPlayPayload(p, expectedHash, 'com.echowaves.wisaw')).to.throw(/device verdict failed/)
 
@@ -379,6 +459,31 @@ describe('revokeDeviceAttestation', () => {
     expect(thrown).to.be.an('error')
     expect(thrown.message).to.match(/Wrong UUID format for uuid/)
     expect(sql.some(({ statement }) => /DELETE/i.test(statement))).to.equal(false)
+  })
+})
+
+describe('attestation env synth warning', () => {
+  const { attestationEnvWarnings } = require('../lib/utilities/attestationEnv.ts')
+  const FULL = {
+    APP_ATTEST_TEAM_ID: 'TEAM123456',
+    APP_ATTEST_BUNDLE_ID: 'com.echowaves',
+    GOOGLE_SERVICE_ACCOUNT_JSON: '{"client_email":"x"}',
+    PLAY_INTEGRITY_PACKAGE_NAME: 'com.echowaves.wisaw'
+  }
+
+  it('warns about every missing key — silent runtime failure would otherwise go unnoticed', () => {
+    expect(attestationEnvWarnings(FULL)).to.deep.equal([])
+
+    const warnings = attestationEnvWarnings({ ...FULL, APP_ATTEST_TEAM_ID: '', GOOGLE_SERVICE_ACCOUNT_JSON: undefined })
+    expect(warnings).to.have.lengthOf(2)
+    expect(warnings.some((w) => w.includes('APP_ATTEST_TEAM_ID'))).to.equal(true)
+    expect(warnings.some((w) => w.includes('GOOGLE_SERVICE_ACCOUNT_JSON'))).to.equal(true)
+    // The warning must not claim a configured key.
+    expect(warnings.some((w) => w.includes('APP_ATTEST_BUNDLE_ID'))).to.equal(false)
+  })
+
+  it('treats a wholly missing config as every key missing', () => {
+    expect(attestationEnvWarnings(undefined)).to.have.lengthOf(4)
   })
 })
 
