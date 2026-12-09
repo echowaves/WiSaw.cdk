@@ -15,8 +15,10 @@ export async function verifyAppleAttestation (
   challenge: string,
   keyId: string
 ): Promise<{ environment: string, publicKey: string }> {
-  // Lazy require: node-app-attest is ESM-only and pulling it in at module load would
-  // slow every Lambda cold start that never attests.
+  // node-app-attest is ESM-only; Node 24's require(ESM) supports requiring it from
+  // this CJS bundle. Note: cdk's esbuild inlines it into the single-file bundle, so
+  // it ships with every cold start — the lazy require only defers executing the
+  // module body, not parsing it.
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { verifyAttestation } = require('node-app-attest')
   const teamId = process.env.APP_ATTEST_TEAM_ID ?? ''
@@ -89,7 +91,14 @@ async function mintGoogleAccessToken (serviceAccount: any): Promise<string> {
   } catch {
     throw new AttestationInfraError('Google OAuth token request failed')
   }
-  const json: any = await response.json()
+  let json: any
+  try {
+    json = await response.json()
+  } catch {
+    // A non-JSON error body (HTML 502/503 page, empty body) is an infrastructure
+    // failure, not a proof rejection — the record controller refunds the nonce.
+    throw new AttestationInfraError('Google OAuth token response was not JSON')
+  }
   if (!response.ok || typeof json.access_token !== 'string' || json.access_token === '') {
     throw new AttestationInfraError('Google OAuth token request failed')
   }
@@ -133,7 +142,14 @@ export async function verifyPlayIntegrityToken (
     throw new AttestationInfraError('Play Integrity decode failed')
   }
 
-  const json: any = await response.json()
+  let json: any
+  try {
+    json = await response.json()
+  } catch {
+    // A non-JSON error body (HTML 502/503 page, empty body) is an infrastructure
+    // failure, not a proof rejection — the record controller refunds the nonce.
+    throw new AttestationInfraError('Play Integrity decode response was not JSON')
+  }
   const payload = json.tokenPayloadExternal ?? {}
   return assertPlayPayload(payload, expectedRequestHash, packageName)
 }

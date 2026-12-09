@@ -4,8 +4,10 @@
 // recordDeviceAttestation consumes it with its own atomic UPDATE ... WHERE consumedAt IS NULL
 // (a separate statement from the DeviceAttestations upsert that follows) — the atomicity of that
 // UPDATE is what makes a replayed attestation lose its nonce race, even concurrently. Rows older
-// than the nonce TTL are simply never consumable, and getAttestationChallenge prunes them
-// opportunistically on each issuance (pruneExpiredAttestationChallenges in _attestation.ts) —
+// than the nonce TTL are never consumable: consumeChallenge's atomic UPDATE has no expiry
+// predicate, so an expired row may be marked consumed and only then rejected by the post-UPDATE
+// expiry check (harmless — its nonce was unredeemable either way). getAttestationChallenge prunes
+// them opportunistically on each issuance (pruneExpiredAttestationChallenges in _attestation.ts) —
 // there is no separate cleanup lambda.
 //
 // Recorded departure from .github/instructions/db-migrations.instructions.md (see its
