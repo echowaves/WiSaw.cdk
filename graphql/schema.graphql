@@ -551,6 +551,7 @@ type Mutation {
   getAttestationChallenge(
     uuid: String!
     platform: String!
+    deviceSecret: String!
   ): String!
 
   # Verification failure is a GraphQL error, never a false payload: clients
