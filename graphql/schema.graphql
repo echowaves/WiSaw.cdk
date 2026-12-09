@@ -557,22 +557,17 @@ type Mutation {
   # should treat "returned true" as the only success signal and retry-by-relaunch
   # on any error. (Boolean! is kept for the mutation-result shape shared with the
   # other Boolean mutations.)
-  # Ownership proof is required to bind/replace an attestation for a uuid.
   recordDeviceAttestation(
     uuid: String!
     platform: String!
     nonce: String!
     attestation: String!
     keyId: String
-    deviceSecret: String!
   ): Boolean!
 
-  # Revocation also requires ownership proof for the target uuid.
-  # Idempotent — true even with no row.
-  revokeDeviceAttestation(
-    uuid: String!
-    deviceSecret: String!
-  ): Boolean!
+  # Additive revocation: a secret set/reset invalidates the attestation for the
+  # identity being (re)bound or abandoned. Idempotent — true even with no row.
+  revokeDeviceAttestation(uuid: String!): Boolean!
 
   # Mutation triggers subscription - called by Lambda to notify clients
   _notifyPhotoUploadComplete(
