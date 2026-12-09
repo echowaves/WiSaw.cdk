@@ -5,10 +5,10 @@
 // verifies the proof and upserts the row keyed by (uuid, platform), so the record is
 // superseded when the device re-attests (reinstall, key loss, platform change).
 //
-// Recorded departure from .github/instructions/db-migrations.instructions.md: `uuid` is TEXT
-// rather than Sequelize.UUID and the pair is the natural key (no surrogate UUID PK), following
-// the same exception the rolled-back DeviceSecrets migration documented — the device uuid is an
-// opaque client-generated id that earns no trust. `attestedAt` is epoch milliseconds so record
+// Recorded departure from .github/instructions/db-migrations.instructions.md (see its
+// "Documented exceptions" section): `uuid` is TEXT rather than Sequelize.UUID and the pair is
+// the natural key (no surrogate UUID PK) — the device uuid is an opaque client-generated id
+// that earns no trust. `attestedAt` is epoch milliseconds so record
 // age compares as plain integers. Nothing in the table is a secret: an attestation proof is
 // public data, and the only key material never leaves the device.
 

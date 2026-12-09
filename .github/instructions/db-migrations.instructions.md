@@ -29,12 +29,15 @@
 ## Documented exceptions
 Deliberate departures already accepted in this repo — do NOT "correct" these back to the defaults above
 without re-reading the ticket that recorded them:
-- `DeviceSecrets` and `CaptureNonces` (migrations `2026120412000*`): TEXT primary keys, not
-  `Sequelize.UUID`, because both keys are opaque client-generated strings — `NONCE_RE` in
-  `lambda-fns/utilities/captureRecord.ts` admits non-UUID nonces that a PG `uuid` column would reject.
-  `createdAt` is `Sequelize.BIGINT` epoch milliseconds, not `DATE`, because the capture window is
-  compared in exact integers. Neither table has `updatedAt`: rows are inserted once and either replaced
-  whole (a re-registered secret) or never touched.
+- `DeviceAttestations` (migration `20261206120001-create-device-attestations.js`): `uuid` is TEXT, not
+  `Sequelize.UUID`, because the device uuid is an opaque client-generated id that earns no trust. The
+  natural key is the `(uuid, platform)` pair (`uq_DeviceAttestations_uuid_platform`) — there is no
+  surrogate UUID PK. `attestedAt` is `Sequelize.BIGINT` epoch milliseconds, not `DATE`, so record age
+  compares as plain integers.
+- `AttestationChallenges` (migration `20261206120002-create-attestation-challenges.js`): the PK is the
+  single-use `nonce` (TEXT — a 43-char base64url string), not a UUID. `uuid` is TEXT for the same reason
+  as above. `createdAt`/`expiresAt`/`consumedAt` are `Sequelize.BIGINT` epoch milliseconds so the nonce
+  TTL compares as plain integers. No `updatedAt`: a row is inserted once, then either consumed or pruned.
 - Table names DO follow the convention (PascalCase plural). Keep new columns camelCase quoted.
 
 ## Primary keys

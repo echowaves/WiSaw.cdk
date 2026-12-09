@@ -8,9 +8,9 @@
 // opportunistically on each issuance (pruneExpiredAttestationChallenges in _attestation.ts) —
 // there is no separate cleanup lambda.
 //
-// Recorded departure from .github/instructions/db-migrations.instructions.md: `uuid` is TEXT
-// rather than Sequelize.UUID, an opaque client-generated device id (same documented exception as
-// the rolled-back DeviceSecrets table). `createdAt`/`expiresAt` are epoch milliseconds BIGINT
+// Recorded departure from .github/instructions/db-migrations.instructions.md (see its
+// "Documented exceptions" section): `uuid` is TEXT rather than Sequelize.UUID — an opaque
+// client-generated device id. `createdAt`/`expiresAt` are epoch milliseconds BIGINT
 // because nonce TTL is compared as plain integers. The table name follows the convention.
 
 module.exports = {
