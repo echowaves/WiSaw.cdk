@@ -52,5 +52,5 @@ context: []
 
 ## Follow-ups
 
-- Unauthenticated deletion (uuid is the sole credential) — deferred to deferred-work.md for a dedicated auth/proof design pass covering all three attestation mutations.
+- Unauthenticated deletion (uuid is the sole credential) — deferred to deferred-work.md for a dedicated auth/proof design pass covering all three attestation mutations. **Design decision landed 2026-12-09** (branch walkthrough Block 8, `_bmad-output/seo-indexing/walkthrough-device-attestation-verify/walkthrough-device-attestation-verify.md`): per-device `deviceSecret` as the unique attestation key, credentials required only when a new device joins an existing uuid. The two schema autofix commits (`3afc3a6`, `1453edf`) were reverted on 2026-12-09 (`31b7033`/`3fde6b7`) — PR #19 ships as pure additive attestation; the deviceSecret model is a follow-up implementation task across both repos.
 - Deploy is user-owned (`cdk deploy` + AppSync schema push); nothing here mutates AWS.
