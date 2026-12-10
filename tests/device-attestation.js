@@ -12,23 +12,15 @@
 
 require('ts-node/register/transpile-only')
 
-const Module = require('module')
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 const { expect } = require('chai')
 const { describe, it, beforeEach, afterEach } = require('mocha')
 
-// lambda-fns/psql.ts imports the RDS CA bundle as a module; Node cannot parse .pem. Same stub as
-// tests/device-bound-capture.js used — must be in place before anything pulls in psql.
-const pemPath = path.resolve(__dirname, '../lambda-fns/certs/global-bundle.pem')
-if (require.cache[pemPath] === undefined) {
-  const stub = new Module(pemPath, null)
-  stub.filename = pemPath
-  stub.loaded = true
-  stub.exports = 'FAKE-CA-FOR-TESTS'
-  require.cache[pemPath] = stub
-}
+// Requiring this module stubs the RDS CA bundle in the require cache — must run
+// before anything pulls in psql. The patch recorder replaces the local copy.
+const { createPatchRecorder } = require('./helpers/controllerTestUtils')
 
 const getAttestationChallenge = require('../lambda-fns/controllers/attestation/getChallenge.ts').default
 const recordDeviceAttestation = require('../lambda-fns/controllers/attestation/recordDeviceAttestation.ts').default
@@ -52,12 +44,7 @@ const DEVICE_UUID_V4 = 'ab1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e'
 const OTHER_DEVICE_UUID_V4 = 'cd1e2f3a-4b5c-4d6e-9f80-1a2b3c4d5e6f'
 const sha256hex = (value) => crypto.createHash('sha256').update(value).digest('hex')
 
-let restores = []
-const patch = (obj, name, value) => {
-  const orig = obj[name]
-  obj[name] = value
-  restores.push(() => { obj[name] = orig })
-}
+const { patch, restores, clearRestores } = createPatchRecorder()
 
 /** Stub psql; answers by regex. Every statement is recorded so "no write" is provable. */
 function stubPsql (opts = {}) {
@@ -150,7 +137,7 @@ afterEach(() => {
   // unwind in reverse order, or the older patch's captured value wins and the
   // stub leaks into later tests.
   for (const restore of [...restores].reverse()) restore()
-  restores = []
+  clearRestores()
 })
 
 describe('attestation helpers', () => {

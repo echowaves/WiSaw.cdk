@@ -8,7 +8,7 @@ import Secret from "../../models/secret"
 
 import { _hash } from "./_hash"
 import { assertValidUuid } from '../../utilities/assertValidUuid'
-import { DEVICE_JOIN_GRANT_TTL_MS } from '../attestation/_attestation'
+import { DEVICE_JOIN_GRANT_TTL_MS, assertCredentialsMatch } from '../attestation/_attestation'
 
 const maxNickNameLength = 100
 const minNickNameLength = 5
@@ -103,10 +103,10 @@ export default async function main(
     return plainToClass(Secret, newSecret[0])
   }
 
-  // nickName found, but secret does not match -- throw exception (try different combination of nickName/password)
-  if (existingSecret[0].secret !== _hash(secret)) {
-    throw new Error("try different combination of nickName/secret")
-  }
+  // nickName found, but secret does not match -- throw exception (try different
+  // combination of nickName/password). Same shared credential assertion the
+  // attestation joining gate uses — one home for the hashing rule and the error.
+  assertCredentialsMatch(existingSecret[0], nickName.toLowerCase(), secret)
 
   // Join branch: the existing identity is returned. Vouch the presenting device with a
   // short-lived grant so its next-launch attestation (null credentials) can pass gate

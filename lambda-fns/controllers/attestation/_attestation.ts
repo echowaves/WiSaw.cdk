@@ -1,6 +1,7 @@
 import { createHash } from 'crypto'
 
 import psql from '../../psql'
+import { assertValidUuid } from '../../utilities/assertValidUuid'
 
 import { _hash } from '../secrets/_hash'
 
@@ -29,6 +30,14 @@ export const DEVICE_JOIN_GRANT_TTL_MS = 24 * 60 * 60 * 1000
 // base64url of a 32-byte random nonce — the exact shape getAttestationChallenge mints.
 export const ATTESTATION_NONCE_RE = /^[A-Za-z0-9_-]{43}$/
 
+// Infrastructure failure (provider down, misconfigured env, network error) as
+// opposed to proof rejection: the record controller refunds the device's
+// single-use nonce on these, so a Google/Apple blip cannot burn it. Proof
+// rejections (bad signature, wrong verdict, stale token) stay plain Errors.
+// Lives here (not in _verifyAttestation) because the record controller raises it
+// too — one type, one home, no import back into the verifier.
+export class AttestationInfraError extends Error {}
+
 // The App Attest key id is DCAppAttestService's base64 of the SHA-256 digest of
 // the public key — standard alphabet WITH '=' padding, and node-app-attest compares
 // it by strict equality against digest('base64'). Base64url spellings (unpadded,
@@ -42,15 +51,29 @@ export const ATTESTATION_KEY_ID_RE = /^[A-Za-z0-9+/_=-]{1,128}$/
 // Anything beyond this cap is not a real proof — bound the buffer before doing more with it.
 export const ATTESTATION_MAX_BYTES = 32 * 1024
 
-interface StoredIdentityRow {
+export interface StoredIdentityRow {
   nickName: string
   secret: string
 }
 
 function credentialsMatch (row: StoredIdentityRow, nickName: unknown, secret: unknown): boolean {
   if (typeof nickName !== 'string' || typeof secret !== 'string' || secret === '') return false
+  if (row.nickName == null) return false
   // register stores nickName lower-cased and the secret as a SHA-256 hex hash.
   return row.nickName === nickName.toLowerCase() && row.secret === _hash(secret)
+}
+
+// Single home for both credential comparisons (the registerSecret join path and the
+// joining gate below): same hashing rule, same error message, so the oracle surface
+// stays identical no matter which path answers.
+export function assertCredentialsMatch (
+  row: StoredIdentityRow,
+  nickName: unknown,
+  secret: unknown
+): void {
+  if (!credentialsMatch(row, nickName, secret)) {
+    throw new Error('try different combination of nickName/secret')
+  }
 }
 
 // The vouch written by registerSecret when a device joins an existing identity: while a
@@ -95,12 +118,16 @@ export async function assertAttestationJoiningAllowed (
     [uuid]
   )
   if (registered.rows.length > 0) {
-    if (credentialsMatch(registered.rows[0], nickName, secret)) return
-    // Join-grant path: a device that joined this identity at registerSecret time carries
-    // a live single-use grant that vouches for it until its first successful record.
-    // Without one, the existing credential error stands unchanged.
-    if (await hasLiveJoinGrant(uuid, deviceUUIDHash)) return
-    throw new Error('try different combination of nickName/secret')
+    try {
+      assertCredentialsMatch(registered.rows[0], nickName, secret)
+      return
+    } catch {
+      // Join-grant path: a device that joined this identity at registerSecret time
+      // carries a live single-use grant that vouches for it until its first successful
+      // record. Without one, the credential error stands unchanged.
+      if (await hasLiveJoinGrant(uuid, deviceUUIDHash)) return
+      throw new Error('try different combination of nickName/secret')
+    }
   }
 
   // Case 4: attested but unregistered — anonymous identities are device-bound and cannot
@@ -129,6 +156,37 @@ export function normalizeAppAttestKeyId (keyId: string): string {
 export function normalizePlatform (platform: string): 'ios' | 'android' {
   if (platform === 'ios' || platform === 'android') return platform
   throw new Error(`Unsupported attestation platform: "${platform}"`)
+}
+
+// The argument shape every attestation-shaped mutation opens with: uuid + platform
+// shape-checked and the deviceUUID hashed, all BEFORE any DB work (FMT-1) so a
+// malformed argument never burns a nonce or leaves a partial write behind. One
+// definition shared by getChallenge, record, revoke and resetSecret.
+export interface AttestationContext {
+  uuid: string
+  normalizedUuid: string
+  platform: 'ios' | 'android'
+  deviceUUIDHash: string
+}
+
+export function attestContext (uuid: string, platform: string, deviceUUID: string): AttestationContext {
+  assertValidUuid(uuid, 'uuid')
+  const normalizedPlatform = normalizePlatform(platform)
+  assertValidUuid(deviceUUID, 'deviceUUID')
+  return {
+    uuid,
+    normalizedUuid: uuid.toLowerCase(),
+    platform: normalizedPlatform,
+    deviceUUIDHash: _hash(deviceUUID)
+  }
+}
+
+// The App Attest keyId contract, checked at both points that consume a proof:
+// before the challenge is consumed (so a malformed keyId does not burn the
+// device's single-use nonce) and at verify time.
+export function assertAttestationKeyId (keyId: string | null): void {
+  if (keyId === null || keyId === '') throw new Error('iOS attestation requires a keyId')
+  if (!ATTESTATION_KEY_ID_RE.test(keyId)) throw new Error('Invalid attestation keyId format')
 }
 
 export function decodeAttestationBytes (attestation: string): Buffer {

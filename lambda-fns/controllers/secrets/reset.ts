@@ -1,9 +1,6 @@
 import psql from '../../psql'
-import { assertValidUuid } from '../../utilities/assertValidUuid'
 
-import { _hash } from './_hash'
-
-import { normalizePlatform } from '../attestation/_attestation'
+import { attestContext } from '../attestation/_attestation'
 
 // Attestation-gated secret reset: a gate + confirmation, not a mutation. It succeeds only
 // when the caller's deviceUUID has a DeviceAttestations row for that uuid — i.e. the device
@@ -16,15 +13,14 @@ export default async function main (uuid: string, deviceUUID: string, platform: 
   try {
     await psql.connect()
 
-    assertValidUuid(uuid, 'uuid')
-    assertValidUuid(deviceUUID, 'deviceUUID')
-    // Shape-check the platform too: an unsupported platform is a client bug, and
-    // failing here keeps the gate honest about what an attested device looks like.
-    normalizePlatform(platform)
+    // Shared argument shape-check preamble (uuid, platform, deviceUUID) — an
+    // unsupported platform is a client bug, and failing here keeps the gate honest
+    // about what an attested device looks like.
+    const { normalizedUuid, deviceUUIDHash } = attestContext(uuid, platform, deviceUUID)
 
     const attested = await psql.query(
       'SELECT 1 FROM "DeviceAttestations" WHERE "uuid" = $1 AND "deviceUUIDHash" = $2 LIMIT 1',
-      [uuid.toLowerCase(), _hash(deviceUUID)]
+      [normalizedUuid, deviceUUIDHash]
     )
     if (attested.rows.length === 0) {
       throw new Error('Secret reset requires an attested device')

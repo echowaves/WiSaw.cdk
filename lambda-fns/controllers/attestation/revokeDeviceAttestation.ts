@@ -1,9 +1,6 @@
 import psql from '../../psql'
-import { assertValidUuid } from '../../utilities/assertValidUuid'
 
-import { _hash } from '../secrets/_hash'
-
-import { normalizePlatform } from './_attestation'
+import { attestContext } from './_attestation'
 
 // Per-device revocation: the app calls this with the identity it is abandoning (a register
 // under a different uuid, or a reset) and the device's own deviceUUID. Deletes only the
@@ -14,15 +11,13 @@ import { normalizePlatform } from './_attestation'
 export default async function main (uuid: string, platform: string, deviceUUID: string): Promise<boolean> {
   try {
     await psql.connect()
-    assertValidUuid(uuid, 'uuid')
-    const normalizedPlatform = normalizePlatform(platform)
-    // Shape check before any DB work: the same assertValidUuid the identity uuid uses.
-    assertValidUuid(deviceUUID, 'deviceUUID')
-    const deviceUUIDHash = _hash(deviceUUID)
+    // Shape check before any DB work — shared preamble via attestContext.
+    const { normalizedUuid, platform: normalizedPlatform, deviceUUIDHash } =
+      attestContext(uuid, platform, deviceUUID)
 
     await psql.query(
       `DELETE FROM "DeviceAttestations" WHERE "uuid" = $1 AND "platform" = $2 AND "deviceUUIDHash" = $3`,
-      [uuid.toLowerCase(), normalizedPlatform, deviceUUIDHash]
+      [normalizedUuid, normalizedPlatform, deviceUUIDHash]
     )
 
     return true

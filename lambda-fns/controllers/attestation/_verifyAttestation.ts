@@ -1,12 +1,10 @@
 import { createSign } from 'crypto'
 
-import { ATTESTATION_CHALLENGE_TTL_MS, base64Equals, normalizeAppAttestKeyId } from './_attestation'
+import { ATTESTATION_CHALLENGE_TTL_MS, AttestationInfraError, base64Equals, normalizeAppAttestKeyId } from './_attestation'
 
-// Infrastructure failure (provider down, misconfigured env, network error) as
-// opposed to proof rejection: the record controller refunds the device's
-// single-use nonce on these, so a Google/Apple blip cannot burn it. Proof
-// rejections (bad signature, wrong verdict, stale token) stay plain Errors.
-export class AttestationInfraError extends Error {}
+// Re-exported so existing consumers of the verifier module keep resolving the
+// error type; the definition itself lives in _attestation.ts.
+export { AttestationInfraError }
 
 // Apple's App Attest protocol verifier. Kept in its own module so the record
 // controller stays small and tests can stub the two platform verifications.
