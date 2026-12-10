@@ -3,14 +3,14 @@ title: 'deviceIdString attestation: per-device unique key, credential-gated join
 type: feature
 ticket: ''
 created: '2026-12-09'
-status: in-progress
+status: in-review
 baseline_revision: 'WiSaw.cdk@a86eacc; WiSaw@b3f6f953'
 route: full
 route_source: auto
 risk: high
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: ['quick']
 review_loop_iteration: 0
 context:
   - _bmad-output/seo-indexing/walkthrough-device-attestation-verify/walkthrough-device-attestation-verify.md
@@ -135,7 +135,11 @@ context:
 
 ## Review Triage Log
 
-(empty)
+Quick lens (single context-free subagent), 3 findings:
+
+1. WiSaw `AGENTS.md` bmad:context attestation bullet still describes the pre-deviceIdString model — **medium**, defer (mandated route: the fix edits an agent-context file). Evidence: `../WiSaw/AGENTS.md` L52 reads "every secret set/reset resets it … clears the local record on all three paths and resetSecret calls the backend's `revokeDeviceAttestation`" — contradicts the built reducer (only registerSecret-with-uuid-change and resetSecret clear/revoke; updateSecret rotation keeps the record; revoke is per-device via (uuid, platform, deviceIdStringHash)). A future agent editing the attestation code will trust the stale invariant. Entry appended to `_bmad-output/seo-indexing/deferred-work.md`.
+2. Legacy paired plan `../WiSaw/_bmad-output/initiative-feed-targeting-from-lists/plan-attestation-reset-on-secret-change.md` (frontmatter `status: built`) has two acceptance criteria now unmet in text with no supersession marker — **medium**, patch. Evidence: AC "WHEN registerSecret or updateSecret succeeds … ATTESTATION_RECORD_KEY shall be deleted" and AC "revokeDeviceAttestation … delete all DeviceAttestations rows for that uuid" both describe the old model; the appended 2026-12-09 decision record explains the new model but never marks those ACs superseded, so a reader of a built-status record is misdirected into "fixing" shipped code back to the old behavior. Patch: supersession note added to that decision record (the remaining three ACs still hold).
+3. Two comments assert the deviceIdString "never leaves the device" — **low**, patch (kept: the fix is a direct rewording, no complexity added). Evidence: `migrations/20261206120001-create-device-attestations.js` L14-15 and `_attestation.ts` L43-44; the raw string crosses the wire on all three mutations (schema `deviceIdString: String!` args), so the claim is false as written. The true invariants — never logged, never stored unhashed server-side — hold. Patch: both comments reworded to the true invariants.
 
 ## Design Notes
 

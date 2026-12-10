@@ -40,8 +40,9 @@ export const ATTESTATION_KEY_ID_RE = /^[A-Za-z0-9+/_=-]{1,128}$/
 // Anything beyond this cap is not a real proof — bound the buffer before doing more with it.
 export const ATTESTATION_MAX_BYTES = 32 * 1024
 
-// Shape check before any DB work or nonce consumption (FMT-1): the raw string never leaves
-// the device, so the server only bounds what it is willing to hash.
+// Shape check before any DB work or nonce consumption (FMT-1). The raw string crosses the
+// wire on all three mutations; what holds is that it is never logged and never stored
+// unhashed — the server keeps only its SHA-256 hex, so here we only bound what we hash.
 export function assertValidDeviceIdString (deviceIdString: string): void {
   if (typeof deviceIdString !== 'string' || deviceIdString.length === 0 ||
       deviceIdString.length > ATTESTATION_DEVICE_ID_STRING_MAX_LENGTH) {

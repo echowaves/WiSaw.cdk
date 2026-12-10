@@ -11,8 +11,9 @@
 // surrogate UUID PK — the device uuid is an opaque client-generated id that earns no trust,
 // while the natural key is the deviceIdString hash. `attestedAt` is epoch milliseconds so
 // record age compares as plain integers. Nothing in the table is a secret: an attestation
-// proof is public data, the deviceIdString itself never leaves the device (only its SHA-256
-// hash is stored), and the only key material never leaves the device.
+// proof is public data; the raw deviceIdString crosses the wire on every attestation
+// mutation but is never logged and never stored unhashed — only its SHA-256 hex is kept,
+// and the only key material never leaves the device.
 
 module.exports = {
   up: async (queryInterface, Sequelize) => {
