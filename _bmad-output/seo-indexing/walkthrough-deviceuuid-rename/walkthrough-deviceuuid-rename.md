@@ -2,15 +2,15 @@
 
 **Target:** branch `feat/device-bound-capture` @ WiSaw.cdk `dda4bd3`, WiSaw `e74c7177` (PR #19, both repos). Built 2026-12-10 from [plan-deviceuuid-rename.md](../plan-deviceuuid-rename.md). Block 1 carried a Formal review move: full four-lens pass found one real client defect (RN-1 carry-over destroyed on delete failure — fixed, ddf8f137) and one mis-recorded deferral (db-migrations instructions — entry now real, c341db3); everything else deferred or rejected. See the plan's ## Code Review block.
 
-Current block: **1 — Intent**.
+Review complete. All 5 blocks accepted.
 
 ## Review state
 
-- [ ] 1 — Intent *(current)*
-- [ ] 2 — Broad strokes: the renamed surface in both repos
-- [ ] 3 — Server: assertValidUuid swap and renamed columns
-- [ ] 4 — Client: uuidv4 mint and the SecureStore key migration
-- [ ] 5 — Periphery: deferred rewrites, deploy order, PR-note
+- [x] 1 — Intent
+- [x] 2 — Broad strokes: the renamed surface in both repos
+- [x] 3 — Server: assertValidUuid swap and renamed columns
+- [x] 4 — Client: uuidv4 mint and the SecureStore key migration
+- [x] 5 — Periphery
 
 ---
 

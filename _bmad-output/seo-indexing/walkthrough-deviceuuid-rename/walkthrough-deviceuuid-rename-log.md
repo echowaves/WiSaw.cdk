@@ -19,3 +19,39 @@ Session: 8464ace3-9851-4b90-a323-e4c86837ba65 · Timestamp: 2026-12-10T15:05:00-
 - Result: 1 patch-bundle applied in WiSaw (RN-1 delete-failure carry-over fix + failure-ordering test + 3 comment/log corrections; commit ddf8f137), 1 in cdk (defer-entry record actually appended — the build had claimed it without doing it — plus plan Verification-text fix; commit c341db3), review records committed (e1eb902). Deferred: db-migrations.instructions.md stale identifiers (entry now real), ../WiSaw/AGENTS.md bullet (pre-existing, 2 entries). Rejected: 7 (1 false, rest low+complexity or user-reading-consistent). Decision resolved by user: keep assertValidUuid error echo as-is.
 - Evidence: $TMPDIR/codereview-rename-triage.md (full raw list + verdicts + routes); plan ## Code Review block; deferred-work.md entry; tests 34/34 WiSaw, 51/51 cdk.
 - Both branches pushed: cdk dda4bd3..e1eb902, WiSaw e74c7177..ddf8f137.
+
+## 3 — block 1 — accepted
+
+Session: 8464ace3-9851-4b90-a323-e4c86837ba65 · Timestamp: 2026-12-10T15:16:00-05:00
+
+- Action: Recapped block 1 after the formal-review move; user accepted.
+- Result: Block 1 done. Tree clean in both repos (all commits pushed through 1100750 / ddf8f137).
+
+## 4 — block 2 — accepted
+
+Session: 8464ace3-9851-4b90-a323-e4c86837ba65 · Timestamp: 2026-12-10T15:17:00-05:00
+
+- Action: Presented block 2 (five wire-order entry points); user accepted without moves.
+- Result: Block 2 done, no changes.
+
+## 5 — block 3 — accepted
+
+Session: 8464ace3-9851-4b90-a323-e4c86837ba65 · Timestamp: 2026-12-10T15:17:00-05:00
+
+- Action: Presented block 3 (assertValidUuid swap + renamed columns); user accepted without moves.
+- Result: Block 3 done, no changes.
+
+## 6 — block 4 — accepted
+
+Session: 8464ace3-9851-4b90-a323-e4c86837ba65 · Timestamp: 2026-12-10T15:18:00-05:00
+
+- Action: Presented block 4 (uuidv4 mint + SecureStore migration, post-patch carry-over semantics); user accepted.
+- Result: Block 4 done, no changes.
+
+## 7 — block 5 — accepted; review complete
+
+Session: 8464ace3-9851-4b90-a323-e4c86837ba65 · Timestamp: 2026-12-10T15:19:00-05:00
+
+- Action: Presented block 5; user accepted. All 5 blocks done.
+- Result: Review complete. Walkthrough artifacts (narrative + log + this update) uncommitted in cdk; everything else pushed (cdk 1100750, WiSaw ddf8f137).
+- Open: commit walkthrough artifacts; possible wrap-up follow-through (merge PR #19, PR-body notes) — awaiting user.
