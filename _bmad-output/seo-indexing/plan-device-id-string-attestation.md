@@ -3,7 +3,7 @@ title: 'deviceIdString attestation: per-device unique key, credential-gated join
 type: feature
 ticket: ''
 created: '2026-12-09'
-status: in-review
+status: built
 baseline_revision: 'WiSaw.cdk@a86eacc; WiSaw@b3f6f953'
 route: full
 route_source: auto
