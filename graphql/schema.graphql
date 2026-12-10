@@ -548,15 +548,15 @@ type Mutation {
 
   # Launch device attestation (Apple App Attest / Google Play Integrity).
   # Additive only: nothing else on this API requires attestation yet.
-  # deviceIdString is the client-minted per-device identifier — it never changes
+  # deviceUUID is the client-minted (uuidv4) per-device identifier — it never changes
   # on that device and is the only thing bound to the native proof; the server
-  # stores its hash only. nickName/secret are supplied only when THIS device is
-  # joining an identity another device already registered (the restore path);
-  # a fresh anonymous device sends neither.
+  # validates its UUID format and stores its hash only. nickName/secret are supplied
+  # only when THIS device is joining an identity another device already registered
+  # (the restore path); a fresh anonymous device sends neither.
   getAttestationChallenge(
     uuid: String!
     platform: String!
-    deviceIdString: String!
+    deviceUUID: String!
     nickName: String
     secret: String
   ): String!
@@ -573,20 +573,20 @@ type Mutation {
     nonce: String!
     attestation: String!
     keyId: String
-    deviceIdString: String!
+    deviceUUID: String!
     nickName: String
     secret: String
   ): Boolean!
 
   # Per-device revocation: deletes only the presenting device's row — a caller
-  # must know that device's deviceIdString, so a stranger holding a public uuid
+  # must know that device's deviceUUID, so a stranger holding a public uuid
   # cannot revoke (or DoS) another device's attestation. Called when a device
   # abandons its identity (register with a different uuid, reset). Idempotent —
   # true even with no matching row.
   revokeDeviceAttestation(
     uuid: String!
     platform: String!
-    deviceIdString: String!
+    deviceUUID: String!
   ): Boolean!
 
   # Mutation triggers subscription - called by Lambda to notify clients

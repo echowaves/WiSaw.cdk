@@ -8,7 +8,6 @@ import {
   ATTESTATION_MAX_ROWS_PER_UUID_PLATFORM,
   ATTESTATION_NONCE_RE,
   assertAttestationJoiningAllowed,
-  assertValidDeviceIdString,
   decodeAttestationBytes,
   derivePlayRequestHash,
   normalizePlatform
@@ -25,7 +24,7 @@ async function consumeChallenge (
   uuid: string,
   platform: string,
   nonce: string,
-  deviceIdStringHash: string
+  deviceUUIDHash: string
 ): Promise<ChallengeRow> {
   if (!ATTESTATION_NONCE_RE.test(nonce)) {
     throw new Error('Malformed attestation nonce')
@@ -33,16 +32,16 @@ async function consumeChallenge (
 
   // Atomic single-use consume: the WHERE on consumedAt IS NULL means a replayed
   // record call cannot redeem the same nonce a second time, even concurrently.
-  // The uuid/platform/deviceIdStringHash binding is filtered in the same WHERE,
+  // The uuid/platform/deviceUUIDHash binding is filtered in the same WHERE,
   // so a caller who intercepted a nonce but is not its device consumes nothing —
   // the intended device's challenge survives for its own retry (BIND-1).
   const result = await psql.query(
     `UPDATE "AttestationChallenges"
         SET "consumedAt" = $2
       WHERE "nonce" = $1 AND "consumedAt" IS NULL AND "uuid" = $3 AND "platform" = $4
-        AND "deviceIdStringHash" = $5
+        AND "deviceUUIDHash" = $5
       RETURNING "uuid", "platform", "expiresAt"`,
-    [nonce, Date.now(), uuid.toLowerCase(), platform, deviceIdStringHash]
+    [nonce, Date.now(), uuid.toLowerCase(), platform, deviceUUIDHash]
   )
 
   const row: ChallengeRow | undefined = result.rows[0]
@@ -78,7 +77,7 @@ async function verifyAndRecord (
   nonce: string,
   attestationBytes: Buffer,
   keyId: string | null,
-  deviceIdStringHash: string
+  deviceUUIDHash: string
 ): Promise<void> {
   const now = Date.now()
   // App Attest hands back the key's public key and environment; storing them now
@@ -107,11 +106,11 @@ async function verifyAndRecord (
   // Upsert on the device's own row: a rotated uuid updates this device's attributes
   // (ROT-1) instead of superseding sibling devices — every requested attestation coexists.
   await psql.query(
-    `INSERT INTO "DeviceAttestations" ("deviceIdStringHash", "uuid", "platform", "keyId", "publicKey", "environment", "attestedAt")
+    `INSERT INTO "DeviceAttestations" ("deviceUUIDHash", "uuid", "platform", "keyId", "publicKey", "environment", "attestedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7)
-     ON CONFLICT ("deviceIdStringHash")
+     ON CONFLICT ("deviceUUIDHash")
      DO UPDATE SET "uuid" = EXCLUDED."uuid", "platform" = EXCLUDED."platform", "keyId" = EXCLUDED."keyId", "publicKey" = EXCLUDED."publicKey", "environment" = EXCLUDED."environment", "attestedAt" = EXCLUDED."attestedAt", "updatedAt" = CURRENT_TIMESTAMP`,
-    [deviceIdStringHash, uuid.toLowerCase(), platform, keyId, publicKey, environment, now]
+    [deviceUUIDHash, uuid.toLowerCase(), platform, keyId, publicKey, environment, now]
   )
 
   // The row is already written: a trim failure must not fail the record — surface
@@ -135,7 +134,7 @@ export default async function main (
   nonce: string,
   attestation: string,
   keyId: string | null,
-  deviceIdString: string,
+  deviceUUID: string,
   nickName?: string | null,
   secret?: string | null
 ): Promise<boolean> {
@@ -144,8 +143,11 @@ export default async function main (
   assertValidUuid(uuid, 'uuid')
   const normalizedPlatform = normalizePlatform(platform)
   const attestationBytes = decodeAttestationBytes(attestation)
-  assertValidDeviceIdString(deviceIdString)
-  const deviceIdStringHash = _hash(deviceIdString)
+  // Shape check before any DB work or nonce consumption (FMT-1): the same
+  // assertValidUuid the identity uuid uses — a malformed deviceUUID must not
+  // burn the device's single-use nonce.
+  assertValidUuid(deviceUUID, 'deviceUUID')
+  const deviceUUIDHash = _hash(deviceUUID)
 
   // keyId is validated BEFORE the challenge is consumed: a malformed keyId must not
   // burn the device's single-use nonce — the device retries with its challenge intact.
@@ -154,15 +156,15 @@ export default async function main (
     if (!ATTESTATION_KEY_ID_RE.test(keyId)) throw new Error('Invalid attestation keyId format')
   }
 
-  await consumeChallenge(uuid, normalizedPlatform, nonce, deviceIdStringHash)
+  await consumeChallenge(uuid, normalizedPlatform, nonce, deviceUUIDHash)
 
   // The joining gate re-runs after the consume (GATE-5): an identity registered between
   // challenge and record now requires credentials. A reject keeps the nonce consumed —
   // proof-rejection semantics — so no redeemable nonce is left behind for a non-member.
-  await assertAttestationJoiningAllowed(uuid.toLowerCase(), deviceIdStringHash, nickName, secret)
+  await assertAttestationJoiningAllowed(uuid.toLowerCase(), deviceUUIDHash, nickName, secret)
 
   try {
-    await verifyAndRecord(uuid, normalizedPlatform, nonce, attestationBytes, keyId ?? null, deviceIdStringHash)
+    await verifyAndRecord(uuid, normalizedPlatform, nonce, attestationBytes, keyId ?? null, deviceUUIDHash)
   } catch (error) {
     // Never log the proof or key material — reason text only.
     console.error('Device attestation verification failed', {

@@ -20,10 +20,6 @@ export const ATTESTATION_MAX_LIVE_CHALLENGES = 3
 // junk rows only until the honest device's next record trims them back — bounded, self-healing.
 export const ATTESTATION_MAX_ROWS_PER_UUID_PLATFORM = 3
 
-// The client mints 64 hex chars; the bound is a shape check only (the stored column is always
-// fixed-length SHA-256 hex), capping how much junk a caller can park in-flight before hashing.
-export const ATTESTATION_DEVICE_ID_STRING_MAX_LENGTH = 128
-
 // base64url of a 32-byte random nonce — the exact shape getAttestationChallenge mints.
 export const ATTESTATION_NONCE_RE = /^[A-Za-z0-9_-]{43}$/
 
@@ -39,16 +35,6 @@ export const ATTESTATION_KEY_ID_RE = /^[A-Za-z0-9+/_=-]{1,128}$/
 // Attestation proofs are CBOR (App Attest) or JWT (Play Integrity), a few KB at most.
 // Anything beyond this cap is not a real proof — bound the buffer before doing more with it.
 export const ATTESTATION_MAX_BYTES = 32 * 1024
-
-// Shape check before any DB work or nonce consumption (FMT-1). The raw string crosses the
-// wire on all three mutations; what holds is that it is never logged and never stored
-// unhashed — the server keeps only its SHA-256 hex, so here we only bound what we hash.
-export function assertValidDeviceIdString (deviceIdString: string): void {
-  if (typeof deviceIdString !== 'string' || deviceIdString.length === 0 ||
-      deviceIdString.length > ATTESTATION_DEVICE_ID_STRING_MAX_LENGTH) {
-    throw new Error('Invalid deviceIdString')
-  }
-}
 
 interface StoredIdentityRow {
   nickName: string
@@ -66,7 +52,7 @@ function credentialsMatch (row: StoredIdentityRow, nickName: unknown, secret: un
 // runs at both. A record-time reject keeps the nonce consumed (proof-rejection semantics).
 export async function assertAttestationJoiningAllowed (
   uuid: string,
-  deviceIdStringHash: string,
+  deviceUUIDHash: string,
   nickName: unknown,
   secret: unknown
 ): Promise<void> {
@@ -75,13 +61,13 @@ export async function assertAttestationJoiningAllowed (
   uuid = uuid.toLowerCase()
 
   // Case 1: the presenting device already has a row under this uuid — re-attesting.
-  // Open question: this match is by (deviceIdStringHash, uuid) only — if a device
+  // Open question: this match is by (deviceUUIDHash, uuid) only — if a device
   // rotates its uuid away and back to the original, its old row still matches here
   // with stale attributes. Left as-is for now; revisit when the rotate-back case
   // is actually a concern.
   const own = await psql.query(
-    `SELECT 1 FROM "DeviceAttestations" WHERE "deviceIdStringHash" = $1 AND "uuid" = $2 LIMIT 1`,
-    [deviceIdStringHash, uuid]
+    `SELECT 1 FROM "DeviceAttestations" WHERE "deviceUUIDHash" = $1 AND "uuid" = $2 LIMIT 1`,
+    [deviceUUIDHash, uuid]
   )
   if (own.rows.length > 0) return
 

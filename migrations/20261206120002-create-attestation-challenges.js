@@ -8,8 +8,8 @@
 // predicate, so an expired row may be marked consumed and only then rejected by the post-UPDATE
 // expiry check (harmless — its nonce was unredeemable either way). getAttestationChallenge prunes
 // them opportunistically on each issuance (pruneExpiredAttestationChallenges in _attestation.ts) —
-// there is no separate cleanup lambda. `deviceIdStringHash` (SHA-256 hex of the presenting
-// device's deviceIdString) binds redemption to the same device that fetched the challenge —
+// there is no separate cleanup lambda. `deviceUUIDHash` (SHA-256 hex of the presenting
+// device's deviceUUID) binds redemption to the same device that fetched the challenge —
 // a caller who intercepted a nonce but is not its device consumes nothing.
 //
 // Recorded departure from .github/instructions/db-migrations.instructions.md (see its
@@ -35,9 +35,9 @@ module.exports = {
         type: Sequelize.TEXT,
         allowNull: false
       },
-      // SHA-256 hex of the presenting device's deviceIdString: redemption is bound to the
+      // SHA-256 hex of the presenting device's deviceUUID: redemption is bound to the
       // same device that fetched this challenge, not just to its (public) uuid+platform.
-      deviceIdStringHash: {
+      deviceUUIDHash: {
         type: Sequelize.TEXT,
         allowNull: false
       },

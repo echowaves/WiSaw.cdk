@@ -44,9 +44,10 @@ const NONCE = crypto.randomBytes(32).toString('base64url')
 // WITH padding — the exact shape DCAppAttestService.generateKey hands back and
 // node-app-attest compares by strict equality against digest('base64').
 const KEY_ID = crypto.createHash('sha256').update('golden-attestation-key-fixture').digest('base64')
-// The client mints 64 hex chars; this fixture matches the real shape.
-const DEVICE_ID_STRING = 'ab'.repeat(32)
-const OTHER_DEVICE_ID_STRING = 'cd'.repeat(32)
+// The client mints deviceUUID with uuidv4; these fixtures match the real shape
+// (what the server's assertValidUuid accepts).
+const DEVICE_UUID_V4 = 'ab1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e'
+const OTHER_DEVICE_UUID_V4 = 'cd1e2f3a-4b5c-4d6e-9f80-1a2b3c4d5e6f'
 const sha256hex = (value) => crypto.createHash('sha256').update(value).digest('hex')
 
 let restores = []
@@ -85,7 +86,7 @@ function stubPsql (opts = {}) {
       return { rows: [] }
     }
     // Joining gate, case 1: the presenting device already has a row under this uuid.
-    if (/SELECT 1 FROM "DeviceAttestations"[\s\S]*"deviceIdStringHash"/i.test(statement)) {
+    if (/SELECT 1 FROM "DeviceAttestations"[\s\S]*"deviceUUIDHash"/i.test(statement)) {
       return { rows: opts.ownRow === true ? [{ '?column?': 1 }] : [] }
     }
     // Joining gate, case 2: the identity is registered (Secrets row for the uuid).
@@ -182,11 +183,11 @@ describe('attestation helpers', () => {
 })
 
 describe('getAttestationChallenge', () => {
-  it('mints a single-use nonce bound to the device, platform, and deviceIdString (GATE-3)', async () => {
+  it('mints a single-use nonce bound to the device, platform, and deviceUUID (GATE-3)', async () => {
     const sql = stubPsql()
     // Fresh anonymous identity: no own row, no registration, no attestation rows —
     // allowed without credentials.
-    const nonce = await getAttestationChallenge(DEVICE_UUID, 'ios', DEVICE_ID_STRING)
+    const nonce = await getAttestationChallenge(DEVICE_UUID, 'ios', DEVICE_UUID_V4)
 
     expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
     const insert = sql.find(({ statement }) => /INSERT INTO "AttestationChallenges"/i.test(statement))
@@ -194,33 +195,38 @@ describe('getAttestationChallenge', () => {
     expect(insert.params[0]).to.equal(nonce)
     expect(insert.params[1]).to.equal(DEVICE_UUID.toLowerCase())
     expect(insert.params[2]).to.equal('ios')
-    // The challenge row records the presenting deviceIdString's hash — redemption is
+    // The challenge row records the presenting deviceUUID's hash — redemption is
     // bound to the same device (BIND-1).
-    expect(insert.params[3]).to.equal(sha256hex(DEVICE_ID_STRING))
+    expect(insert.params[3]).to.equal(sha256hex(DEVICE_UUID_V4))
     expect(Number(insert.params[5]) - Number(insert.params[4])).to.equal(attest.ATTESTATION_CHALLENGE_TTL_MS)
   })
 
-  it('rejects a malformed uuid, unsupported platform, or bad deviceIdString before any write (FMT-1)', async () => {
+  it('rejects a malformed uuid, unsupported platform, or malformed deviceUUID before any write (FMT-1)', async () => {
     const sql = stubPsql()
     let rejected = false
-    try { await getAttestationChallenge('not-a-uuid', 'ios', DEVICE_ID_STRING) } catch { rejected = true }
+    try { await getAttestationChallenge('not-a-uuid', 'ios', DEVICE_UUID_V4) } catch { rejected = true }
     expect(rejected).to.equal(true)
     let rejected2 = false
-    try { await getAttestationChallenge(DEVICE_UUID, 'windows', DEVICE_ID_STRING) } catch { rejected2 = true }
+    try { await getAttestationChallenge(DEVICE_UUID, 'windows', DEVICE_UUID_V4) } catch { rejected2 = true }
     expect(rejected2).to.equal(true)
+    // The deviceUUID must be a real UUID too (assertValidUuid) — an empty string,
+    // a 64-hex legacy string, and random junk are all rejected before any write.
     let rejected3 = false
     try { await getAttestationChallenge(DEVICE_UUID, 'ios', '') } catch { rejected3 = true }
     expect(rejected3).to.equal(true)
     let rejected4 = false
-    try { await getAttestationChallenge(DEVICE_UUID, 'ios', 'x'.repeat(129)) } catch { rejected4 = true }
+    try { await getAttestationChallenge(DEVICE_UUID, 'ios', 'ab'.repeat(32)) } catch { rejected4 = true }
     expect(rejected4).to.equal(true)
+    let rejected5 = false
+    try { await getAttestationChallenge(DEVICE_UUID, 'ios', 'x'.repeat(129)) } catch { rejected5 = true }
+    expect(rejected5).to.equal(true)
     expect(sql.some(({ statement }) => /INSERT/i.test(statement))).to.equal(false)
   })
 
   it('caps live challenges per device — a flooded uuid cannot grow the table without bound', async () => {
     const sql = stubPsql({ liveChallenges: 3 })
     let rejected = false
-    try { await getAttestationChallenge(DEVICE_UUID, 'ios', DEVICE_ID_STRING) } catch (error) {
+    try { await getAttestationChallenge(DEVICE_UUID, 'ios', DEVICE_UUID_V4) } catch (error) {
       expect(String(error)).to.match(/Too many live attestation challenges/)
       rejected = true
     }
@@ -231,13 +237,13 @@ describe('getAttestationChallenge', () => {
 
   it('survives a purge failure — challenge issuance never breaks on cleanup', async () => {
     stubPsql({ purgeError: true })
-    const nonce = await getAttestationChallenge(DEVICE_UUID, 'android', DEVICE_ID_STRING)
+    const nonce = await getAttestationChallenge(DEVICE_UUID, 'android', DEVICE_UUID_V4)
     expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
   })
 
   it('allows a re-attesting device without credentials when its row exists under the uuid (GATE-1)', async () => {
     const sql = stubPsql({ ownRow: true })
-    const nonce = await getAttestationChallenge(DEVICE_UUID, 'ios', DEVICE_ID_STRING)
+    const nonce = await getAttestationChallenge(DEVICE_UUID, 'ios', DEVICE_UUID_V4)
     expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
     // No Secrets lookup happens on the fast path — case 1 short-circuits.
     expect(sql.some(({ statement }) => /FROM "Secrets"/i.test(statement))).to.equal(false)
@@ -246,20 +252,20 @@ describe('getAttestationChallenge', () => {
   it('requires matching registered credentials when joining a registered uuid (GATE-2)', async () => {
     // Matching credentials: allowed.
     const sql = stubPsql({ registered: [REGISTERED_IDENTITY] })
-    const nonce = await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_ID_STRING, 'Ada', 'correct-horse')
+    const nonce = await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4, 'Ada', 'correct-horse')
     expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
 
     // Wrong secret: rejected before any challenge row is minted.
     const sql2 = stubPsql({ registered: [REGISTERED_IDENTITY] })
     let rejected = false
-    try { await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_ID_STRING, 'Ada', 'wrong') } catch { rejected = true }
+    try { await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4, 'Ada', 'wrong') } catch { rejected = true }
     expect(rejected).to.equal(true)
     expect(sql2.some(({ statement }) => /INSERT INTO "AttestationChallenges"/i.test(statement))).to.equal(false)
 
     // Missing credentials: rejected the same way.
     const sql3 = stubPsql({ registered: [REGISTERED_IDENTITY] })
     let rejected2 = false
-    try { await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_ID_STRING) } catch { rejected2 = true }
+    try { await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4) } catch { rejected2 = true }
     expect(rejected2).to.equal(true)
     expect(sql3.some(({ statement }) => /INSERT INTO "AttestationChallenges"/i.test(statement))).to.equal(false)
   })
@@ -269,7 +275,7 @@ describe('getAttestationChallenge', () => {
     // identity whose row was stored with mixed-case hex is still found (D1 regression).
     const MIXED_CASE_UUID = '8F2A1111-2222-4333-8444-555566667777'
     const sql = stubPsql({ registered: [REGISTERED_IDENTITY] })
-    const nonce = await getAttestationChallenge(MIXED_CASE_UUID, 'ios', OTHER_DEVICE_ID_STRING, 'Ada', 'correct-horse')
+    const nonce = await getAttestationChallenge(MIXED_CASE_UUID, 'ios', OTHER_DEVICE_UUID_V4, 'Ada', 'correct-horse')
     expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
     // The challenge row stores the lower-cased uuid even though the caller passed mixed-case.
     const insert = sql.find(({ statement }) => /INSERT INTO "AttestationChallenges"/i.test(statement))
@@ -278,7 +284,7 @@ describe('getAttestationChallenge', () => {
     // A wrong secret is rejected even with mixed-case uuid.
     const sql2 = stubPsql({ registered: [REGISTERED_IDENTITY] })
     let rejected = false
-    try { await getAttestationChallenge(MIXED_CASE_UUID, 'ios', OTHER_DEVICE_ID_STRING, 'Ada', 'wrong') } catch { rejected = true }
+    try { await getAttestationChallenge(MIXED_CASE_UUID, 'ios', OTHER_DEVICE_UUID_V4, 'Ada', 'wrong') } catch { rejected = true }
     expect(rejected).to.equal(true)
     expect(sql2.some(({ statement }) => /INSERT INTO "AttestationChallenges"/i.test(statement))).to.equal(false)
   })
@@ -286,7 +292,7 @@ describe('getAttestationChallenge', () => {
   it('refuses to join an unregistered-but-attested uuid (GATE-4)', async () => {
     const sql = stubPsql({ anyAttested: true })
     let rejected = false
-    try { await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_ID_STRING) } catch (error) {
+    try { await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4) } catch (error) {
       expect(String(error)).to.match(/cannot be joined/)
       rejected = true
     }
@@ -352,26 +358,26 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
 
   it('verifies the proof and records the device on the happy path', async () => {
     const sql = stubPsql()
-    const ok = await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_ID_STRING)
+    const ok = await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_UUID_V4)
     expect(ok).to.equal(true)
 
     const consume = sql.find(({ statement }) => /UPDATE "AttestationChallenges"/i.test(statement))
     expect(consume.params[0]).to.equal(NONCE)
     // The binding is filtered in the WHERE itself: a caller presenting someone
-    // else's nonce or deviceIdString consumes nothing, so the intended device's
+    // else's nonce or deviceUUID consumes nothing, so the intended device's
     // challenge survives.
     expect(consume.statement).to.contain('"uuid" = $3')
     expect(consume.statement).to.contain('"platform" = $4')
-    expect(consume.statement).to.contain('"deviceIdStringHash" = $5')
+    expect(consume.statement).to.contain('"deviceUUIDHash" = $5')
     expect(consume.params[2]).to.equal(DEVICE_UUID)
     expect(consume.params[3]).to.equal('ios')
-    expect(consume.params[4]).to.equal(sha256hex(DEVICE_ID_STRING))
+    expect(consume.params[4]).to.equal(sha256hex(DEVICE_UUID_V4))
     expect(wroteRecord(sql)).to.equal(true)
 
     // The Apple verification result is persisted, not discarded: the later
     // assertion-binding epic verifies assertions against the stored publicKey.
     const record = sql.find(({ statement }) => /INSERT INTO "DeviceAttestations"/i.test(statement))
-    expect(record.params[0]).to.equal(sha256hex(DEVICE_ID_STRING))
+    expect(record.params[0]).to.equal(sha256hex(DEVICE_UUID_V4))
     expect(record.params[4]).to.equal('stub-pem')
     expect(record.params[5]).to.equal('production')
 
@@ -389,7 +395,7 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     const sql = stubPsql({ trimError: true })
     let rejected = false
     let ok = false
-    try { ok = await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_ID_STRING) } catch { rejected = true }
+    try { ok = await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_UUID_V4) } catch { rejected = true }
     expect(rejected).to.equal(false)
     expect(ok).to.equal(true)
     // The upsert landed and the trim is best-effort: the next record for this pair
@@ -406,7 +412,7 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
       throw new Error('bad signature')
     })
     let thrown
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_ID_STRING) } catch (error) { thrown = error }
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_UUID_V4) } catch (error) { thrown = error }
     expect(thrown).to.be.an('error')
     expect(thrown.message).to.equal('Device attestation could not be verified')
     expect(wroteRecord(stubPsql())).to.equal(false)
@@ -422,7 +428,7 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
   it('refuses an already-consumed or unknown nonce and writes nothing', async () => {
     const sql = stubPsql({ consumed: true })
     let rejected = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_ID_STRING) } catch { rejected = true }
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_UUID_V4) } catch { rejected = true }
     expect(rejected).to.equal(true)
     expect(wroteRecord(sql)).to.equal(false)
   })
@@ -430,23 +436,23 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
   it('refuses a nonce issued to a different device or platform', async () => {
     const sql = stubPsql({ challengeUuid: OTHER_UUID })
     let rejected = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_ID_STRING) } catch { rejected = true }
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_UUID_V4) } catch { rejected = true }
     expect(rejected).to.equal(true)
     expect(wroteRecord(sql)).to.equal(false)
 
     const sql2 = stubPsql({ challengePlatform: 'android' })
     let rejected2 = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_ID_STRING) } catch { rejected2 = true }
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_UUID_V4) } catch { rejected2 = true }
     expect(rejected2).to.equal(true)
     expect(wroteRecord(sql2)).to.equal(false)
   })
 
-  it('refuses a nonce issued to a different deviceIdString — the real device keeps its challenge (BIND-1)', async () => {
+  it('refuses a nonce issued to a different deviceUUID — the real device keeps its challenge (BIND-1)', async () => {
     // The consume WHERE filters on the presenting secret's hash too: a caller who
     // intercepted the nonce but is not its device consumes nothing (no row comes back).
     const sql = stubPsql({ consumeHashMismatch: true })
     let rejected = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, OTHER_DEVICE_ID_STRING) } catch (error) {
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, OTHER_DEVICE_UUID_V4) } catch (error) {
       expect(String(error)).to.match(/Unknown, expired, or already-used/)
       rejected = true
     }
@@ -455,13 +461,13 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
 
     // And the hash presented is exactly the SHA-256 of the raw string.
     const consume = sql.find(({ statement }) => /UPDATE "AttestationChallenges"/i.test(statement))
-    expect(consume.params[4]).to.equal(sha256hex(OTHER_DEVICE_ID_STRING))
+    expect(consume.params[4]).to.equal(sha256hex(OTHER_DEVICE_UUID_V4))
   })
 
   it('refuses an expired nonce', async () => {
     const sql = stubPsql({ expiresAt: Date.now() - 1000 })
     let rejected = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_ID_STRING) } catch { rejected = true }
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_UUID_V4) } catch { rejected = true }
     expect(rejected).to.equal(true)
     expect(wroteRecord(sql)).to.equal(false)
   })
@@ -469,7 +475,7 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
   it('refuses a malformed nonce before touching the database', async () => {
     const sql = stubPsql()
     let rejected = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', '../../etc', PROOF, KEY_ID, DEVICE_ID_STRING) } catch { rejected = true }
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', '../../etc', PROOF, KEY_ID, DEVICE_UUID_V4) } catch { rejected = true }
     expect(rejected).to.equal(true)
     expect(sql.some(({ statement }) => /UPDATE "Attestation/i.test(statement))).to.equal(false)
   })
@@ -477,7 +483,7 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
   it('Android path verifies Play Integrity bound to the challenge and records with no keyId', async () => {
     const sql = stubPsql({ challengePlatform: 'android' })
     const proof = Buffer.from(JSON.stringify({ fake: 'jwt' })).toString('base64')
-    const ok = await recordDeviceAttestation(DEVICE_UUID, 'android', NONCE, proof, null, DEVICE_ID_STRING)
+    const ok = await recordDeviceAttestation(DEVICE_UUID, 'android', NONCE, proof, null, DEVICE_UUID_V4)
     expect(ok).to.equal(true)
     const record = sql.find(({ statement }) => /INSERT INTO "DeviceAttestations"/i.test(statement))
     expect(record.params[2]).to.equal('android')
@@ -488,7 +494,7 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     stubPsql()
     const proof = crypto.randomBytes(400).toString('base64')
     let rejected = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, null, DEVICE_ID_STRING) } catch { rejected = true }
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, null, DEVICE_UUID_V4) } catch { rejected = true }
     expect(rejected).to.equal(true)
   })
 
@@ -497,14 +503,14 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     const proof = crypto.randomBytes(400).toString('base64')
     let rejected = false
     try {
-      await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, 'x'.repeat(200), DEVICE_ID_STRING)
+      await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, 'x'.repeat(200), DEVICE_UUID_V4)
     } catch { rejected = true }
     expect(rejected).to.equal(true)
 
     // A charset violation is refused the same way, before the nonce is touched.
     let rejected2 = false
     try {
-      await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, 'not a keyId!', DEVICE_ID_STRING)
+      await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, 'not a keyId!', DEVICE_UUID_V4)
     } catch { rejected2 = true }
     expect(rejected2).to.equal(true)
 
@@ -521,7 +527,7 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     })
     const proof = crypto.randomBytes(400).toString('base64')
     let rejected = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, KEY_ID, DEVICE_ID_STRING) } catch { rejected = true }
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, KEY_ID, DEVICE_UUID_V4) } catch { rejected = true }
     expect(rejected).to.equal(true)
     expect(wroteRecord(sql)).to.equal(false)
     // A proof rejection keeps the nonce consumed — no refund statement.
@@ -533,7 +539,7 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     // Secrets row exists. Without credentials the record must be refused...
     const sql = stubPsql({ registered: [REGISTERED_IDENTITY] })
     let rejected = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, OTHER_DEVICE_ID_STRING) } catch { rejected = true }
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, OTHER_DEVICE_UUID_V4) } catch { rejected = true }
     expect(rejected).to.equal(true)
     expect(wroteRecord(sql)).to.equal(false)
     // ...and the nonce stays consumed (proof-rejection semantics): no redeemable
@@ -542,7 +548,7 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
 
     // With matching credentials the same record succeeds.
     const sql2 = stubPsql({ registered: [REGISTERED_IDENTITY] })
-    const ok = await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, OTHER_DEVICE_ID_STRING, 'Ada', 'correct-horse')
+    const ok = await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, OTHER_DEVICE_UUID_V4, 'Ada', 'correct-horse')
     expect(ok).to.equal(true)
     expect(wroteRecord(sql2)).to.equal(true)
 
@@ -550,7 +556,7 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     // the gate runs at both edges because state can change between them.
     const sql3 = stubPsql({ anyAttested: true })
     let rejected3 = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, OTHER_DEVICE_ID_STRING) } catch (error) {
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, OTHER_DEVICE_UUID_V4) } catch (error) {
       expect(String(error)).to.match(/cannot be joined/)
       rejected3 = true
     }
@@ -563,14 +569,14 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     // the gate is stubbed as passed (ownRow) so this test pins the upsert shape alone —
     // the gate's own behavior is pinned by the GATE-1..5 cases.
     const sql = stubPsql({ ownRow: true, challengeUuid: OTHER_UUID })
-    const ok = await recordDeviceAttestation(OTHER_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_ID_STRING)
+    const ok = await recordDeviceAttestation(OTHER_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_UUID_V4)
     expect(ok).to.equal(true)
 
     const record = sql.find(({ statement }) => /INSERT INTO "DeviceAttestations"/i.test(statement))
     // Upsert keyed on the device's own hash — same row, new uuid attribute.
-    expect(record.statement).to.contain('ON CONFLICT ("deviceIdStringHash")')
+    expect(record.statement).to.contain('ON CONFLICT ("deviceUUIDHash")')
     expect(record.statement).to.contain('"uuid" = EXCLUDED."uuid"')
-    expect(record.params[0]).to.equal(sha256hex(DEVICE_ID_STRING))
+    expect(record.params[0]).to.equal(sha256hex(DEVICE_UUID_V4))
     expect(record.params[1]).to.equal(OTHER_UUID.toLowerCase())
   })
 
@@ -582,7 +588,7 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     })
     const proof = crypto.randomBytes(400).toString('base64')
     let rejected = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, KEY_ID, DEVICE_ID_STRING) } catch { rejected = true }
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, KEY_ID, DEVICE_UUID_V4) } catch { rejected = true }
     expect(rejected).to.equal(true)
     // The client still sees a generic failure, but the consumed nonce is
     // released so the device's retry is not blocked by a provider blip.
@@ -608,20 +614,25 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     })
     let thrown
     try {
-      await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, crypto.randomBytes(400).toString('base64'), KEY_ID, DEVICE_ID_STRING)
+      await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, crypto.randomBytes(400).toString('base64'), KEY_ID, DEVICE_UUID_V4)
     } catch (error) { thrown = error }
     expect(thrown).to.be.an('error')
     expect(thrown.message).to.equal('Device attestation could not be verified')
   })
 
-  it('rejects an empty or oversized deviceIdString before any write (FMT-1)', async () => {
+  it('rejects a malformed deviceUUID before any write or nonce consumption (FMT-1)', async () => {
     const sql = stubPsql()
+    // A legacy 64-hex value (pre-rename deviceUUID model) no longer passes the
+    // server's UUID-format check, alongside the other malformed shapes.
     let rejected = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, '') } catch { rejected = true }
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, 'ab'.repeat(32)) } catch { rejected = true }
     expect(rejected).to.equal(true)
     let rejected2 = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, 'x'.repeat(129)) } catch { rejected2 = true }
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, '') } catch { rejected2 = true }
     expect(rejected2).to.equal(true)
+    let rejected3 = false
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, 'x'.repeat(129)) } catch { rejected3 = true }
+    expect(rejected3).to.equal(true)
     // Before the nonce is consumed — the device's challenge survives for retry.
     expect(sql.some(({ statement }) => /UPDATE "Attestation/i.test(statement))).to.equal(false)
     expect(wroteRecord(sql)).to.equal(false)
@@ -679,47 +690,47 @@ describe('assertPlayPayload verdict checks', () => {
 describe('revokeDeviceAttestation', () => {
   it('deletes only the presenting device\'s row — all three keys must match (REVOKE-1)', async () => {
     const sql = stubPsql()
-    const result = await revokeDeviceAttestation(DEVICE_UUID.toUpperCase(), 'ios', DEVICE_ID_STRING)
+    const result = await revokeDeviceAttestation(DEVICE_UUID.toUpperCase(), 'ios', DEVICE_UUID_V4)
 
     expect(result).to.equal(true)
     const deleteStmt = sql.find(({ statement }) => /DELETE FROM "DeviceAttestations"/i.test(statement))
     expect(deleteStmt).to.not.equal(undefined)
-    // Per-device: uuid (lower-cased), platform, and the deviceIdString hash all filter.
+    // Per-device: uuid (lower-cased), platform, and the deviceUUID hash all filter.
     expect(deleteStmt.statement).to.contain('"uuid" = $1')
     expect(deleteStmt.statement).to.contain('"platform" = $2')
-    expect(deleteStmt.statement).to.contain('"deviceIdStringHash" = $3')
-    expect(deleteStmt.params).to.deep.equal([DEVICE_UUID.toLowerCase(), 'ios', sha256hex(DEVICE_ID_STRING)])
+    expect(deleteStmt.statement).to.contain('"deviceUUIDHash" = $3')
+    expect(deleteStmt.params).to.deep.equal([DEVICE_UUID.toLowerCase(), 'ios', sha256hex(DEVICE_UUID_V4)])
   })
 
-  it('a stranger knowing the public uuid deletes nothing — different deviceIdString, different hash (REVOKE-2)', async () => {
+  it('a stranger knowing the public uuid deletes nothing — different deviceUUID, different hash (REVOKE-2)', async () => {
     const sql = stubPsql()
-    const result = await revokeDeviceAttestation(DEVICE_UUID, 'ios', OTHER_DEVICE_ID_STRING)
+    const result = await revokeDeviceAttestation(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4)
     expect(result).to.equal(true)
 
     const deleteStmt = sql.find(({ statement }) => /DELETE FROM "DeviceAttestations"/i.test(statement))
     // The DELETE is bound to the stranger's own hash — the victim's row (keyed on a
     // different hash) cannot match, so no DoS is possible without the device secret.
-    expect(deleteStmt.params[2]).to.equal(sha256hex(OTHER_DEVICE_ID_STRING))
-    expect(deleteStmt.params[2]).to.not.equal(sha256hex(DEVICE_ID_STRING))
+    expect(deleteStmt.params[2]).to.equal(sha256hex(OTHER_DEVICE_UUID_V4))
+    expect(deleteStmt.params[2]).to.not.equal(sha256hex(DEVICE_UUID_V4))
   })
 
   it('is idempotent — a device with no recorded attestation still returns true', async () => {
     stubPsql()
-    const result = await revokeDeviceAttestation(OTHER_UUID, 'android', DEVICE_ID_STRING)
+    const result = await revokeDeviceAttestation(OTHER_UUID, 'android', DEVICE_UUID_V4)
     expect(result).to.equal(true)
   })
 
-  it('rejects a malformed uuid or deviceIdString before any write', async () => {
+  it('rejects a malformed uuid or deviceUUID before any write', async () => {
     const sql = stubPsql()
     let thrown
-    try { await revokeDeviceAttestation('not-a-uuid', 'ios', DEVICE_ID_STRING) } catch (error) { thrown = error }
+    try { await revokeDeviceAttestation('not-a-uuid', 'ios', DEVICE_UUID_V4) } catch (error) { thrown = error }
     expect(thrown).to.be.an('error')
     expect(thrown.message).to.match(/Wrong UUID format for uuid/)
 
     let thrown2
-    try { await revokeDeviceAttestation(DEVICE_UUID, 'ios', '') } catch (error) { thrown2 = error }
+    try { await revokeDeviceAttestation(DEVICE_UUID, 'ios', 'not-a-uuid') } catch (error) { thrown2 = error }
     expect(thrown2).to.be.an('error')
-    expect(thrown2.message).to.match(/Invalid deviceIdString/)
+    expect(thrown2.message).to.match(/Wrong UUID format for deviceUUID/)
     expect(sql.some(({ statement }) => /DELETE/i.test(statement))).to.equal(false)
   })
 })
@@ -754,18 +765,18 @@ describe('additive GraphQL wiring', () => {
   // False positive: paths use only __dirname + hardcoded relative paths, no user input.
   const read = (rel) => fs.readFileSync(path.resolve(__dirname, rel), 'utf8')
 
-  it('exposes all three attestation mutations on the Mutation type, deviceIdString required on each', () => {
+  it('exposes all three attestation mutations on the Mutation type, deviceUUID required on each', () => {
     const schema = read('../graphql/schema.graphql')
     expect(schema).to.contain('getAttestationChallenge(')
     expect(schema).to.contain('recordDeviceAttestation(')
     expect(schema).to.contain('revokeDeviceAttestation(')
     expect(schema).to.contain('nonce: String!')
     expect(schema).to.contain('keyId: String')
-    // deviceIdString is required on all three; the joining credentials are optional
+    // deviceUUID is required on all three; the joining credentials are optional
     // and appear only on challenge + record (revoke stays per-device via the secret).
     const blocks = ['getAttestationChallenge', 'recordDeviceAttestation', 'revokeDeviceAttestation']
       .map((name) => schema.match(new RegExp(`${name}\\([\\s\\S]*?\\): [A-Za-z]+!`))?.[0])
-    expect(blocks.every((b) => b && b.includes('deviceIdString: String!'))).to.equal(true)
+    expect(blocks.every((b) => b && b.includes('deviceUUID: String!'))).to.equal(true)
     const challengeBlock = blocks[0]
     const recordBlock = blocks[1]
     const revokeBlock = blocks[2]
@@ -789,14 +800,14 @@ describe('additive GraphQL wiring', () => {
     expect(index).to.contain("from './controllers/attestation/revokeDeviceAttestation'")
     // The dispatcher must forward the new args in controller-signature order — a
     // missing entry fails silently (the arg arrives undefined).
-    expect(index).to.contain('getArgs: (args) => [args.uuid, args.platform, args.deviceIdString, args.nickName ?? null, args.secret ?? null]')
-    expect(index).to.contain('getArgs: (args) => [args.uuid, args.platform, args.nonce, args.attestation, args.keyId ?? null, args.deviceIdString, args.nickName ?? null, args.secret ?? null]')
+    expect(index).to.contain('getArgs: (args) => [args.uuid, args.platform, args.deviceUUID, args.nickName ?? null, args.secret ?? null]')
+    expect(index).to.contain('getArgs: (args) => [args.uuid, args.platform, args.nonce, args.attestation, args.keyId ?? null, args.deviceUUID, args.nickName ?? null, args.secret ?? null]')
     // A bare `getArgs: (args) => [args.uuid]` string is shared by several unrelated
     // handlers, so anchor on the revoke entry's own block.
     const revokeEntry = index.match(/revokeDeviceAttestation:\s*\{[\s\S]*?\}/)?.[0]
     expect(revokeEntry).to.be.a('string')
     expect(revokeEntry).to.contain('resolver: revokeDeviceAttestation')
-    expect(revokeEntry).to.contain('getArgs: (args) => [args.uuid, args.platform, args.deviceIdString]')
+    expect(revokeEntry).to.contain('getArgs: (args) => [args.uuid, args.platform, args.deviceUUID]')
   })
 
   it('keeps the existing createPhoto contract untouched', () => {
