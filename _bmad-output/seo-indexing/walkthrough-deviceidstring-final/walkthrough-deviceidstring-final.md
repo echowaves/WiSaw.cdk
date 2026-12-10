@@ -2,18 +2,18 @@
 
 **Target:** branch `feat/device-bound-capture` @ WiSaw.cdk `43055da`, WiSaw `71bb4c70` (PR #19, both repos). Built 2026-12-09 from [plan-device-id-string-attestation.md](../plan-device-id-string-attestation.md); Quick-lens review triaged the same day.
 
-Current block: **4 — The joining gate and wire contract**.
+Review complete. All 8 blocks accepted.
 
 ## Review state
 
 - [x] 1 — Intent
 - [x] 2 — Broad strokes
 - [x] 3 — Data model: the hash-keyed attestation table
-- [ ] 4 — The joining gate and wire contract *(current)*
-- [ ] 5 — Record, cap, and per-device revoke
-- [ ] 6 — Client attestation lifecycle
-- [ ] 7 — Investigation: why is the secret stored on the device?
-- [ ] 8 — Periphery
+- [x] 4 — The joining gate and wire contract
+- [x] 5 — Record, cap, and per-device revoke
+- [x] 6 — Client attestation lifecycle
+- [x] 7 — Investigation: why is the secret stored on the device?
+- [x] 8 — Periphery
 
 ---
 
@@ -78,20 +78,21 @@ The cap (CAP-1) is two statements: count rows for `(uuid, platform)`; if over N=
 
 *(Your question for this walkthrough.)*
 
-**What was built (option A, your decision 2026-12-09):** after a successful `registerSecret` or `updateSecret`, [reducer.js](../../../../WiSaw/src/screens/Secret/reducer.js) persists the secret to SecureStore (`storeSecret`, L288); at launch, [getStoredCredentials](../../../../WiSaw/src/utils/deviceAttestation.js) (L136) re-attaches nick+secret whenever both are present. The stated purpose: a device whose server row was lost self-heals through gate case 2 on next launch with no user action.
+**The user's answer:** Drop persistence. The secret remains human-held; it is only entered when moving an identity to a new device or when re-entering after trim/loss. It is not needed for normal re-attestation of a device that already has its row.
 
-**What the investigation found:** for a device that still has its row, re-attestation is gate **case 1** — no credentials needed at all. Stored credentials are only ever *consumed* when the device's row is gone but it still holds the uuid — i.e., after cap-trim (block 5) or any future server-side cleanup. That is the entire self-healing value of option A: one re-entry of nick+secret avoided, in a scenario that happens at most once per 4th same-platform device.
+**What changed:**
 
-**The cost:** the portable credential — the one thing that moves identity between devices — now lives in SecureStore on every device that ever registered or rotated. Compromising any single device leaks it. In your model the secret is human-held: you know it, you type it into a new device when moving, and if you forget it, you reset it from one of your already-attested devices.
+- `src/screens/Secret/reducer.js`: removed the `storeSecret` helper and both calls (registerSecret / updateSecret no longer persist the secret).
+- `src/utils/deviceAttestation.js`: removed `getStoredCredentials`; `fetchChallenge` and `recordOnServer` now pass `nickName: null, secret: null` and never read `SECRET_KEY` / `NICK_NAME_KEY`.
+- Tests updated so all three client suites pass (31/31).
 
-**One gap against your model today:** "an attested device should be able to reset the secret" is not what [updateSecret](../../lambda-fns/controllers/secrets/update.ts) implements — rotation is authorized by *knowledge of the old secret* (the UPDATE matches on its hash), with no device proof involved. Proof-based authorization ("this request comes from a recorded attested device") is exactly the later validation initiative that was scoped out of this build. With option A, an attested device can rotate today only because it happens to have the old secret stored — not because it is attested.
+**Consequences:**
 
-**The fork:**
+- A first/anonymous device attests without credentials (gate case 3) — unchanged.
+- A device that re-attests with its existing row uses gate case 1 — unchanged.
+- A trimmed device, or a moved identity, requires the user to type nick+secret into the new device before the next launch. Until then, the device cannot join that uuid (gate case 2 without credentials is rejected).
+- This matches your stated model: nick+secret carry the uuid between devices; they never identify the device and the secret is yours to know.
 
-- **Keep option A** — convenience in the trim/loss scenario; credential replicated on N devices.
-- **Drop persistence** — remove `storeSecret`/`getStoredCredentials` (and their tests); moving identity always means you typing nick+secret into the new device; a trimmed device re-enters once. Then the later validation initiative adds "attested device resets secret without knowing the old one," which is what makes forgetting it non-fatal. The joining gate itself is unchanged either way.
-
-Open for your decision in this block: keep, drop, or defer to the validation initiative with a note.
 
 ## 8 — Periphery
 

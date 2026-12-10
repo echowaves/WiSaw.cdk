@@ -1,0 +1,14 @@
+stateDiagram-v2
+    note right of Recorded: one row per deviceIdStringHash (unique key)
+    [*] --> Absent: first launch, nothing recorded yet
+
+    Absent --> Recorded: recordDeviceAttestation passes BIND-1 consume + gate;<br/>upsert INSERTs row keyed on deviceIdStringHash
+
+    Recorded --> Recorded: re-attestation (same or rotated uuid):<br/>upsert ON CONFLICT (deviceIdStringHash) updates<br/>uuid / platform / keyId / attestedAt in place (ROT-1)<br/>— never a new row, never supersedes siblings
+
+    Recorded --> Trimmed: record for the same (uuid, platform) pushes<br/>row count over N=3; oldest rows beyond 3 deleted<br/>ORDER BY attestedAt DESC, ctid DESC OFFSET $3<br/>trim is best-effort — failure logs, row write stands (D4)
+
+    Trimmed --> Absent: no row for this deviceIdString anymore —<br/>next launch rejoins through gate case 2 (needs nick+secret)<br/>or case 4 (rejected: anonymous identity is device-bound)
+
+    Recorded --> Absent: revokeDeviceAttestation(uuid, platform, deviceIdString):<br/>deletes only the presenting device's row —<br/>a stranger with the uuid alone deletes nothing (REVOKE-1/2)
+    Absent --> Absent: revoke is idempotent — true even with no matching row
