@@ -1,6 +1,6 @@
 # Walkthrough: deviceUUID rename — the per-device identifier, renamed and made a real UUID
 
-**Target:** branch `feat/device-bound-capture` @ WiSaw.cdk `dda4bd3`, WiSaw `e74c7177` (PR #19, both repos). Built 2026-12-10 from [plan-deviceuuid-rename.md](../plan-deviceuuid-rename.md); Quick-lens review found no code defects (2 doc rewrites deferred).
+**Target:** branch `feat/device-bound-capture` @ WiSaw.cdk `dda4bd3`, WiSaw `e74c7177` (PR #19, both repos). Built 2026-12-10 from [plan-deviceuuid-rename.md](../plan-deviceuuid-rename.md). Block 1 carried a Formal review move: full four-lens pass found one real client defect (RN-1 carry-over destroyed on delete failure — fixed, ddf8f137) and one mis-recorded deferral (db-migrations instructions — entry now real, c341db3); everything else deferred or rejected. See the plan's ## Code Review block.
 
 Current block: **1 — Intent**.
 
