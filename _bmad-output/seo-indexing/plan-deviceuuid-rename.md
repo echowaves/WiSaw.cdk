@@ -115,4 +115,4 @@ Server validation: both controllers already import `assertValidUuid` for the ide
 - `npx mocha --exit --require @babel/register tests/device-attestation.js` (WiSaw.cdk) -- expected: all cases pass
 - `npm test` (WiSaw.cdk) -- expected: only the 6 known pre-existing failures
 - `npx jest --watchman=false src/utils/__tests__/deviceAttestation.test.js src/screens/Secret/__tests__` (WiSaw) -- expected: all pass
-- `grep -rn "deviceIdString" --include="*.ts" --include="*.js" --include="*.graphql" lambda-fns graphql migrations tests lib` (WiSaw.cdk) and `grep -rn "deviceIdString\|DEVICE_ID_STRING" src` (WiSaw) -- expected: no hits in living code (historical `_bmad-output` and node_modules excluded)
+- `grep -rn "deviceIdString" --include="*.ts" --include="*.js" --include="*.graphql" lambda-fns graphql migrations tests lib` (WiSaw.cdk) and `grep -rn "deviceIdString\|DEVICE_ID_STRING" src` (WiSaw) -- expected: hits only in the legacy-migration references (the `LEGACY_DEVICE_ID_STRING_KEY` constant, its migration comments and tests) — no other `deviceIdString`/`DEVICE_ID_STRING` identifiers in living code (historical `_bmad-output` and node_modules excluded)
