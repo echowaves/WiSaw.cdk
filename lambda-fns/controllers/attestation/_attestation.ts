@@ -70,7 +70,15 @@ export async function assertAttestationJoiningAllowed (
   nickName: unknown,
   secret: unknown
 ): Promise<void> {
+  // Normalize uuid casing at entry (D1) so the gate is case-insensitive even if a
+  // caller forgets to lowercase before calling.
+  uuid = uuid.toLowerCase()
+
   // Case 1: the presenting device already has a row under this uuid — re-attesting.
+  // Open question: this match is by (deviceIdStringHash, uuid) only — if a device
+  // rotates its uuid away and back to the original, its old row still matches here
+  // with stale attributes. Left as-is for now; revisit when the rotate-back case
+  // is actually a concern.
   const own = await psql.query(
     `SELECT 1 FROM "DeviceAttestations" WHERE "deviceIdStringHash" = $1 AND "uuid" = $2 LIMIT 1`,
     [deviceIdStringHash, uuid]
@@ -79,7 +87,7 @@ export async function assertAttestationJoiningAllowed (
 
   // Case 2: the identity is registered — joining it requires the registered credentials.
   const registered = await psql.query(
-    `SELECT "nickName", "secret" FROM "Secrets" WHERE "uuid" = $1 LIMIT 1`,
+    `SELECT "nickName", "secret" FROM "Secrets" WHERE LOWER("uuid") = $1 LIMIT 1`,
     [uuid]
   )
   if (registered.rows.length > 0) {

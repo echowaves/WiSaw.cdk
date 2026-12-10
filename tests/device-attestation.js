@@ -264,6 +264,25 @@ describe('getAttestationChallenge', () => {
     expect(sql3.some(({ statement }) => /INSERT INTO "AttestationChallenges"/i.test(statement))).to.equal(false)
   })
 
+  it('matches registered credentials case-insensitively through the gate (GATE-2 mixed-case uuid)', async () => {
+    // The gate normalizes uuid casing before the Secrets lookup, so a registered
+    // identity whose row was stored with mixed-case hex is still found (D1 regression).
+    const MIXED_CASE_UUID = '8F2A1111-2222-4333-8444-555566667777'
+    const sql = stubPsql({ registered: [REGISTERED_IDENTITY] })
+    const nonce = await getAttestationChallenge(MIXED_CASE_UUID, 'ios', OTHER_DEVICE_ID_STRING, 'Ada', 'correct-horse')
+    expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
+    // The challenge row stores the lower-cased uuid even though the caller passed mixed-case.
+    const insert = sql.find(({ statement }) => /INSERT INTO "AttestationChallenges"/i.test(statement))
+    expect(insert.params[1]).to.equal(DEVICE_UUID.toLowerCase())
+
+    // A wrong secret is rejected even with mixed-case uuid.
+    const sql2 = stubPsql({ registered: [REGISTERED_IDENTITY] })
+    let rejected = false
+    try { await getAttestationChallenge(MIXED_CASE_UUID, 'ios', OTHER_DEVICE_ID_STRING, 'Ada', 'wrong') } catch { rejected = true }
+    expect(rejected).to.equal(true)
+    expect(sql2.some(({ statement }) => /INSERT INTO "AttestationChallenges"/i.test(statement))).to.equal(false)
+  })
+
   it('refuses to join an unregistered-but-attested uuid (GATE-4)', async () => {
     const sql = stubPsql({ anyAttested: true })
     let rejected = false
@@ -357,20 +376,24 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     expect(record.params[5]).to.equal('production')
 
     // The cap trim runs in the same record call (CAP-1): keep the N most recent rows
-    // per uuid+platform, deleting older ones.
+    // per uuid+platform, deleting older ones. The ORDER BY is deterministic
+    // (attestedAt DESC, ctid DESC) and the cap is a bound parameter, not interpolated.
     const trim = sql.find(({ statement }) => /DELETE FROM "DeviceAttestations"/i.test(statement))
     expect(trim).to.not.equal(undefined)
-    expect(trim.statement).to.contain('OFFSET 3')
-    expect(trim.params).to.deep.equal([DEVICE_UUID.toLowerCase(), 'ios'])
+    expect(trim.statement).to.contain('ORDER BY "attestedAt" DESC, "ctid" DESC')
+    expect(trim.statement).to.contain('OFFSET $3')
+    expect(trim.params).to.deep.equal([DEVICE_UUID.toLowerCase(), 'ios', 3])
   })
 
-  it('a failing cap trim fails the record — no half-applied row', async () => {
+  it('a failing cap trim does not fail the record — the row write stands', async () => {
     const sql = stubPsql({ trimError: true })
     let rejected = false
-    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_ID_STRING) } catch { rejected = true }
-    expect(rejected).to.equal(true)
-    // The upsert landed but the trim blew up: the whole call reports failure so the
-    // client retries (the retry re-upserts idempotently and trims again).
+    let ok = false
+    try { ok = await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_ID_STRING) } catch { rejected = true }
+    expect(rejected).to.equal(false)
+    expect(ok).to.equal(true)
+    // The upsert landed and the trim is best-effort: the next record for this pair
+    // trims again (bounded, self-healing), so the trim failure is logged, not fatal.
     expect(wroteRecord(sql)).to.equal(true)
   })
 

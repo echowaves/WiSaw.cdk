@@ -38,8 +38,9 @@ export default async function main (
 
   const live = await psql.query(
     `SELECT COUNT(*)::int AS "count" FROM "AttestationChallenges"
-      WHERE "uuid" = $1 AND "platform" = $2 AND "consumedAt" IS NULL AND "expiresAt" > $3`,
-    [uuid.toLowerCase(), normalizedPlatform, Date.now()]
+      WHERE "uuid" = $1 AND "platform" = $2 AND "consumedAt" IS NULL AND "expiresAt" > $3
+        AND "deviceIdStringHash" = $4`,
+    [uuid.toLowerCase(), normalizedPlatform, Date.now(), deviceIdStringHash]
   )
   if (Number(live.rows[0]?.count ?? 0) >= ATTESTATION_MAX_LIVE_CHALLENGES) {
     throw new Error('Too many live attestation challenges for this device')

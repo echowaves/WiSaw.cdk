@@ -65,10 +65,10 @@ async function trimAttestationRows (uuid: string, platform: string): Promise<voi
     `DELETE FROM "DeviceAttestations" WHERE "ctid" IN (
        SELECT "ctid" FROM "DeviceAttestations"
        WHERE "uuid" = $1 AND "platform" = $2
-       ORDER BY "attestedAt" DESC
-       OFFSET ${ATTESTATION_MAX_ROWS_PER_UUID_PLATFORM}
+       ORDER BY "attestedAt" DESC, "ctid" DESC
+       OFFSET $3
      )`,
-    [uuid, platform]
+    [uuid, platform, ATTESTATION_MAX_ROWS_PER_UUID_PLATFORM]
   )
 }
 
@@ -114,7 +114,16 @@ async function verifyAndRecord (
     [deviceIdStringHash, uuid.toLowerCase(), platform, keyId, publicKey, environment, now]
   )
 
-  await trimAttestationRows(uuid.toLowerCase(), platform)
+  // The row is already written: a trim failure must not fail the record — surface
+  // it in logs and let the next record for this pair trim again (self-healing).
+  try {
+    await trimAttestationRows(uuid.toLowerCase(), platform)
+  } catch (error) {
+    console.error('Attestation row trim failed', {
+      platform,
+      reason: error instanceof Error ? error.message : String(error)
+    })
+  }
 }
 
 // Additive launch-attestation mutation: verifies the platform proof against the
