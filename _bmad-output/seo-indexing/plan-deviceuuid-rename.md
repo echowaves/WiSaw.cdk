@@ -116,3 +116,25 @@ Server validation: both controllers already import `assertValidUuid` for the ide
 - `npm test` (WiSaw.cdk) -- expected: only the 6 known pre-existing failures
 - `npx jest --watchman=false src/utils/__tests__/deviceAttestation.test.js src/screens/Secret/__tests__` (WiSaw) -- expected: all pass
 - `grep -rn "deviceIdString" --include="*.ts" --include="*.js" --include="*.graphql" lambda-fns graphql migrations tests lib` (WiSaw.cdk) and `grep -rn "deviceIdString\|DEVICE_ID_STRING" src` (WiSaw) -- expected: hits only in the legacy-migration references (the `LEGACY_DEVICE_ID_STRING_KEY` constant, its migration comments and tests) — no other `deviceIdString`/`DEVICE_ID_STRING` identifiers in living code (historical `_bmad-output` and node_modules excluded)
+
+## Code Review
+
+### 2026-12-10
+
+**Code review complete.** 1 `decision-needed`, 3 `patch`, 2 `defer`, 7 rejected. (Full lens set run one-at-a-time: blind-hunter, edge-case-hunter, verification-gap, intent-alignment; 16 raw findings → 10 dedup'd → routed.)
+
+- [ ] [Review][Decision] Raw deviceUUID echoed into assertValidUuid error — helper throws `Wrong UUID format for deviceUUID: "<raw>"`, reflecting unbounded caller input into the AppSync error/log surface; the deleted length-only helper threw a value-free message. Options: (a) keep as-is; (b) wrap the three attestation call sites to rethrow a value-free message; (c) strip values inside assertValidUuid itself. Recommended: (a) keep as-is — the user's explicit instruction was to mirror how every other lambda validates uuid, and this helper is shared by the identity-uuid path; deviceUUID is a low-sensitivity per-device identifier, not a secret, and the error reaches only the operator-visible AppSync surface.
+- [x] [Review][Patch] RN-1 carry-over destroyed when legacy-key delete fails; ordering untested [../WiSaw/src/utils/deviceAttestation.js:146-155 + test] — patched: delete moved to best-effort, carried value returned on write success, failure-ordering test added (commit ddf8f137).
+- [x] [Review][Patch] "regenerating" log text lies in getStoredDeviceUUID / RN-1 test comment overclaims / DEVICE_UUID_V4_RE comment claims false equivalence with server check [../WiSaw/src/utils/deviceAttestation.js] — patched: three comment/log corrections (commit ddf8f137).
+- [x] [Review][Patch] Plan Verification grep expectation unachievable + missing trailing newline [_bmad-output/seo-indexing/plan-deviceuuid-rename.md] — patched: corrected expected result + newline (commit c341db3).
+- [x] [Review][Defer] db-migrations.instructions.md still names deviceIdStringHash/uq_...deviceIdStringHash [.github/instructions/db-migrations.instructions.md:32-38] — deferred: rules file; the build's earlier claim that its defer entry was appended was wrong, so the entry is now actually recorded in deferred-work.md (commit c341db3).
+- [x] [Review][Defer] ../WiSaw/AGENTS.md attestation bullet stale [../WiSaw/AGENTS.md:52] — deferred: agent-context file, pre-dates this rename; two entries already in deferred-work.md (base + rename delta).
+
+**Rejected:**
+- R10 (amended migrations lack an applied-elsewhere guard) — false: the table has never existed in any environment; the failing DB state is impossible.
+- R5 (revoke skips when only legacy key exists) — low: pre-ship the legacy key holds only 64-hex values that never keyed a revocable row; the window closes on first post-rename launch; fix would add a legacy read to the revoke path.
+- R9 (no both-keys-present test) — low + transient self-healing state; fix is a new test beyond direct correction.
+- R12 (RN-2 test reaches into mock internals) — low + hypothetical brittleness; rewriting would break the file's established deterministic-uuid mock pattern.
+- R14 (server accepts non-v4 UUIDs) — low + the user's "same approach as other lambdas" reading accepts the general uuid shape for every uuid field; v4-only would diverge from identity-uuid behavior.
+- R7 doc-claim fold-in — recorded under the defer entry above (the record correction is the patch).
+- R8 folded into the plan Verification patch above.
