@@ -420,6 +420,11 @@ type Mutation {
     uuid: String!
     nickName: String!
     secret: String!    
+    # Optional/additive: when this registration JOINS an existing identity, the server
+    # writes a short-lived single-use join grant for this deviceUUID so the joining
+    # device's silent null-credential launch attestation can pass the joining gate.
+    # A malformed or absent value never fails the registration — the grant is skipped.
+    deviceUUID: String
   ): Secret!
   updateSecret(
     uuid: String!
@@ -427,6 +432,17 @@ type Mutation {
     secret: String!    
     newSecret: String!
   ): Secret!
+
+  # Attestation-gated secret RESET: succeeds only when the caller's deviceUUID has a
+  # live DeviceAttestations row for that uuid — the server confirms the device is
+  # properly attested and already carries this identity, then the client performs the
+  # local identity abandon (and calls revokeDeviceAttestation for its own row). This
+  # mutation drops nothing server-side: it is a gate + confirmation, returning true.
+  resetSecret(
+    uuid: String!
+    deviceUUID: String!
+    platform: String!
+  ): Boolean!
 
 # freindship management 
   createFriendship(

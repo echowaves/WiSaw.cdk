@@ -8,6 +8,7 @@ import Secret from "../../models/secret"
 
 import { _hash } from "./_hash"
 import { assertValidUuid } from '../../utilities/assertValidUuid'
+import { DEVICE_JOIN_GRANT_TTL_MS } from '../attestation/_attestation'
 
 const maxNickNameLength = 100
 const minNickNameLength = 5
@@ -24,10 +25,29 @@ uuid       nickName       secret            outcome
 
 */
 
+// Writes a join grant for a device joining an existing identity: a short-lived single-use
+// vouch that lets the joining device's silent null-credential launch attestation pass gate
+// case 2 until its first successful record. A malformed or absent deviceUUID never fails
+// the registration — the grant is simply skipped (the device must then present the
+// registered credentials when it attests).
+async function writeJoinGrant (uuid: string, deviceUUID: unknown): Promise<void> {
+  if (typeof deviceUUID !== 'string') return
+  try {
+    assertValidUuid(deviceUUID, 'deviceUUID')
+  } catch {
+    return
+  }
+  await psql.query(
+    'INSERT INTO "DeviceJoinGrants" ("uuid", "deviceUUIDHash", "expiresAt") VALUES ($1, $2, $3)',
+    [uuid.toLowerCase(), _hash(deviceUUID), Date.now() + DEVICE_JOIN_GRANT_TTL_MS]
+  )
+}
+
 export default async function main(
   uuid: string,
   nickName: string,
   secret: string,
+  deviceUUID?: string | null,
 ) {
   await psql.connect()
 
@@ -86,6 +106,15 @@ export default async function main(
   // nickName found, but secret does not match -- throw exception (try different combination of nickName/password)
   if (existingSecret[0].secret !== _hash(secret)) {
     throw new Error("try different combination of nickName/secret")
+  }
+
+  // Join branch: the existing identity is returned. Vouch the presenting device with a
+  // short-lived grant so its next-launch attestation (null credentials) can pass gate
+  // case 2. Best-effort connection hygiene on this changed path.
+  try {
+    await writeJoinGrant(existingSecret[0].uuid, deviceUUID)
+  } finally {
+    await psql.clean()
   }
 
   return plainToClass(Secret, existingSecret[0])

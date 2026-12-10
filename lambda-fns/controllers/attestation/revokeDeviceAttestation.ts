@@ -12,18 +12,22 @@ import { normalizePlatform } from './_attestation'
 // returns true — the caller's goal is "this device is not attested afterwards", which holds
 // either way.
 export default async function main (uuid: string, platform: string, deviceUUID: string): Promise<boolean> {
-  await psql.connect()
+  try {
+    await psql.connect()
+    assertValidUuid(uuid, 'uuid')
+    const normalizedPlatform = normalizePlatform(platform)
+    // Shape check before any DB work: the same assertValidUuid the identity uuid uses.
+    assertValidUuid(deviceUUID, 'deviceUUID')
+    const deviceUUIDHash = _hash(deviceUUID)
 
-  assertValidUuid(uuid, 'uuid')
-  const normalizedPlatform = normalizePlatform(platform)
-  // Shape check before any DB work: the same assertValidUuid the identity uuid uses.
-  assertValidUuid(deviceUUID, 'deviceUUID')
-  const deviceUUIDHash = _hash(deviceUUID)
+    await psql.query(
+      `DELETE FROM "DeviceAttestations" WHERE "uuid" = $1 AND "platform" = $2 AND "deviceUUIDHash" = $3`,
+      [uuid.toLowerCase(), normalizedPlatform, deviceUUIDHash]
+    )
 
-  await psql.query(
-    `DELETE FROM "DeviceAttestations" WHERE "uuid" = $1 AND "platform" = $2 AND "deviceUUIDHash" = $3`,
-    [uuid.toLowerCase(), normalizedPlatform, deviceUUIDHash]
-  )
-
-  return true
+    return true
+  } finally {
+    // BE-1: the connection is released on success AND on every throw path.
+    await psql.clean()
+  }
 }

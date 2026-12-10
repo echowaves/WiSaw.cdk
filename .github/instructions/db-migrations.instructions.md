@@ -31,11 +31,18 @@ Deliberate departures already accepted in this repo — do NOT "correct" these b
 without re-reading the ticket that recorded them:
 - `DeviceAttestations` (migration `20261206120001-create-device-attestations.js`): `uuid` is TEXT, not
   `Sequelize.UUID`, because the device uuid is an opaque client-generated id that earns no trust. The
-  natural key is `deviceIdStringHash` (SHA-256 hex of the client-minted per-device deviceIdString —
-  `uq_DeviceAttestations_deviceIdStringHash`) — there is no surrogate UUID PK; uuid and platform are
+  natural key is `deviceUUIDHash` (SHA-256 hex of the client-minted per-device deviceUUID —
+  `uq_DeviceAttestations_deviceUUIDHash`) — there is no surrogate UUID PK; uuid and platform are
   stored attributes updated on re-attestation, with a non-unique `idx_DeviceAttestations_uuid_platform`
   index serving the record-time cap query. `attestedAt` is `Sequelize.BIGINT` epoch milliseconds, not
   `DATE`, so record age compares as plain integers.
+- `DeviceJoinGrants` (migration `20261210120000-create-device-join-grants.js`): no surrogate UUID PK and
+  `uuid` is TEXT — the same reasoning as `DeviceAttestations`. The binding is `(uuid, deviceUUIDHash)`
+  (`deviceUUIDHash` = SHA-256 hex of the client-minted per-device deviceUUID) with a NON-unique
+  `idx_DeviceJoinGrants_uuid_deviceUUIDHash` index: re-registers may stack grants and the joining gate
+  reads any live one. `expiresAt` is `Sequelize.BIGINT` epoch milliseconds so the grant TTL compares as
+  plain integers; `createdAt`/`updatedAt` follow the `DATE` convention. Single-use —
+  `recordDeviceAttestation` deletes a pair's grants after a successful record.
 - `AttestationChallenges` (migration `20261206120002-create-attestation-challenges.js`): the PK is the
   single-use `nonce` (TEXT — a 43-char base64url string), not a UUID. `uuid` is TEXT for the same reason
   as above. `createdAt`/`expiresAt`/`consumedAt` are `Sequelize.BIGINT` epoch milliseconds so the nonce

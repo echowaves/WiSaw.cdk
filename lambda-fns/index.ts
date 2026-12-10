@@ -74,6 +74,7 @@ import createFriendship from './controllers/friendships/createFriendship'
 import deleteFriendship from './controllers/friendships/delete'
 
 import updateSecret from './controllers/secrets/update'
+import resetSecret from './controllers/secrets/reset'
 import notifyPhotoUploadComplete from './controllers/photos/_notifyPhotoUploadComplete'
 import getAttestationChallenge from './controllers/attestation/getChallenge'
 import recordDeviceAttestation from './controllers/attestation/recordDeviceAttestation'
@@ -300,11 +301,15 @@ const mutationHandlers: Record<string, HandlerDefinition> = {
   },
   registerSecret: {
     resolver: registerSecret,
-    getArgs: (args) => [args.uuid, args.nickName, args.secret]
+    getArgs: (args) => [args.uuid, args.nickName, args.secret, args.deviceUUID ?? null]
   },
   updateSecret: {
     resolver: updateSecret,
     getArgs: (args) => [args.uuid, args.nickName, args.secret, args.newSecret]
+  },
+  resetSecret: {
+    resolver: resetSecret,
+    getArgs: (args) => [args.uuid, args.deviceUUID, args.platform]
   },
   createFriendship: {
     resolver: createFriendship,

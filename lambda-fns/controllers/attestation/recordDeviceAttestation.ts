@@ -123,12 +123,29 @@ async function verifyAndRecord (
       reason: error instanceof Error ? error.message : String(error)
     })
   }
+
+  // The join grant is single-use: the row now stands on its own (gate case 1 covers
+  // every later launch), so the pair's grants are consumed. Idempotent — a device
+  // that never joined holds no grants, and a failure here must not fail the record;
+  // an unconsumed grant merely expires on its TTL.
+  try {
+    await consumeJoinGrants(uuid.toLowerCase(), deviceUUIDHash)
+  } catch (error) {
+    console.error('Join grant consume failed', {
+      platform,
+      reason: error instanceof Error ? error.message : String(error)
+    })
+  }
 }
 
-// Additive launch-attestation mutation: verifies the platform proof against the
-// challenge nonce and records the device. Additive only — no existing resolver
-// or payload changes, and nothing else requires attestation in this change.
-export default async function main (
+async function consumeJoinGrants (uuid: string, deviceUUIDHash: string): Promise<void> {
+  await psql.query(
+    'DELETE FROM "DeviceJoinGrants" WHERE "uuid" = $1 AND "deviceUUIDHash" = $2',
+    [uuid, deviceUUIDHash]
+  )
+}
+
+async function record (
   uuid: string,
   platform: string,
   nonce: string,
@@ -138,8 +155,6 @@ export default async function main (
   nickName?: string | null,
   secret?: string | null
 ): Promise<boolean> {
-  await psql.connect()
-
   assertValidUuid(uuid, 'uuid')
   const normalizedPlatform = normalizePlatform(platform)
   const attestationBytes = decodeAttestationBytes(attestation)
@@ -190,4 +205,26 @@ export default async function main (
   }
 
   return true
+}
+
+// Additive launch-attestation mutation: verifies the platform proof against the
+// challenge nonce and records the device. Additive only — no existing resolver
+// or payload changes, and nothing else requires attestation in this change.
+export default async function main (
+  uuid: string,
+  platform: string,
+  nonce: string,
+  attestation: string,
+  keyId: string | null,
+  deviceUUID: string,
+  nickName?: string | null,
+  secret?: string | null
+): Promise<boolean> {
+  try {
+    await psql.connect()
+    return await record(uuid, platform, nonce, attestation, keyId, deviceUUID, nickName, secret)
+  } finally {
+    // BE-1: the connection is released on success AND on every throw path.
+    await psql.clean()
+  }
 }

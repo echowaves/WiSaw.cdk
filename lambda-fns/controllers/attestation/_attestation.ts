@@ -20,6 +20,12 @@ export const ATTESTATION_MAX_LIVE_CHALLENGES = 3
 // junk rows only until the honest device's next record trims them back — bounded, self-healing.
 export const ATTESTATION_MAX_ROWS_PER_UUID_PLATFORM = 3
 
+// A join grant vouches a deviceUUID for a uuid at registerSecret time: 24 h bounds the
+// window in which the joining device's silent null-credential launch attestation can use
+// it. Used once (deleted at the first successful recordDeviceAttestation), then expired
+// rows simply linger until a natural sweep — no TTL job (deferred).
+export const DEVICE_JOIN_GRANT_TTL_MS = 24 * 60 * 60 * 1000
+
 // base64url of a 32-byte random nonce — the exact shape getAttestationChallenge mints.
 export const ATTESTATION_NONCE_RE = /^[A-Za-z0-9_-]{43}$/
 
@@ -45,6 +51,18 @@ function credentialsMatch (row: StoredIdentityRow, nickName: unknown, secret: un
   if (typeof nickName !== 'string' || typeof secret !== 'string' || secret === '') return false
   // register stores nickName lower-cased and the secret as a SHA-256 hex hash.
   return row.nickName === nickName.toLowerCase() && row.secret === _hash(secret)
+}
+
+// The vouch written by registerSecret when a device joins an existing identity: while a
+// live grant exists for (uuid, deviceUUIDHash), gate case 2 lets this device attest with
+// null credentials. Consulted only after credentialsMatch fails, so the credential
+// short-circuit (and the oracle surface) is unchanged.
+async function hasLiveJoinGrant (uuid: string, deviceUUIDHash: string): Promise<boolean> {
+  const grant = await psql.query(
+    'SELECT 1 FROM "DeviceJoinGrants" WHERE "uuid" = $1 AND "deviceUUIDHash" = $2 AND "expiresAt" > $3 LIMIT 1',
+    [uuid, deviceUUIDHash, Date.now()]
+  )
+  return grant.rows.length > 0
 }
 
 // The four-case joining gate, shared by getAttestationChallenge (before minting) and
@@ -77,10 +95,12 @@ export async function assertAttestationJoiningAllowed (
     [uuid]
   )
   if (registered.rows.length > 0) {
-    if (!credentialsMatch(registered.rows[0], nickName, secret)) {
-      throw new Error('try different combination of nickName/secret')
-    }
-    return
+    if (credentialsMatch(registered.rows[0], nickName, secret)) return
+    // Join-grant path: a device that joined this identity at registerSecret time carries
+    // a live single-use grant that vouches for it until its first successful record.
+    // Without one, the existing credential error stands unchanged.
+    if (await hasLiveJoinGrant(uuid, deviceUUIDHash)) return
+    throw new Error('try different combination of nickName/secret')
   }
 
   // Case 4: attested but unregistered — anonymous identities are device-bound and cannot

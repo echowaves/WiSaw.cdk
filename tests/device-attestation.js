@@ -33,6 +33,8 @@ if (require.cache[pemPath] === undefined) {
 const getAttestationChallenge = require('../lambda-fns/controllers/attestation/getChallenge.ts').default
 const recordDeviceAttestation = require('../lambda-fns/controllers/attestation/recordDeviceAttestation.ts').default
 const revokeDeviceAttestation = require('../lambda-fns/controllers/attestation/revokeDeviceAttestation.ts').default
+const registerSecret = require('../lambda-fns/controllers/secrets/register.ts').default
+const resetSecret = require('../lambda-fns/controllers/secrets/reset.ts').default
 const psql = require('../lambda-fns/psql.ts').default
 const attest = require('../lambda-fns/controllers/attestation/_attestation.ts')
 const { assertPlayPayload } = require('../lambda-fns/controllers/attestation/_verifyAttestation.ts')
@@ -85,13 +87,37 @@ function stubPsql (opts = {}) {
       if (opts.purgeError) throw new Error('purge boom')
       return { rows: [] }
     }
+    // resetSecret's authorization check: a DeviceAttestations row for (uuid, deviceUUIDHash).
+    if (/SELECT 1 FROM "DeviceAttestations" WHERE "uuid" = \$1 AND "deviceUUIDHash" = \$2/i.test(statement)) {
+      return { rows: opts.attestedRow === true ? [{ '?column?': 1 }] : [] }
+    }
     // Joining gate, case 1: the presenting device already has a row under this uuid.
     if (/SELECT 1 FROM "DeviceAttestations"[\s\S]*"deviceUUIDHash"/i.test(statement)) {
       return { rows: opts.ownRow === true ? [{ '?column?': 1 }] : [] }
     }
     // Joining gate, case 2: the identity is registered (Secrets row for the uuid).
+    // Also answers registerSecret's nickName lookup with the same fixture.
     if (/FROM "Secrets"/i.test(statement)) {
       return { rows: opts.registered ?? [] }
+    }
+    // registerSecret fresh-registration insert: echo back a Secrets-shaped row so
+    // the controller's plainToClass has something to map.
+    if (/INSERT INTO "Secrets"/i.test(statement)) {
+      return { rows: [{ uuid: params[0], nickName: params[1], secret: params[2], createdAt: params[3], updatedAt: params[3] }] }
+    }
+    // Join-grant write (registerSecret join branch) and consume (recordDeviceAttestation).
+    if (/INSERT INTO "DeviceJoinGrants"/i.test(statement)) {
+      return { rows: [] }
+    }
+    if (/DELETE FROM "DeviceJoinGrants"/i.test(statement)) {
+      if (opts.joinGrantDeleteError) throw new Error('grant delete boom')
+      return { rows: [] }
+    }
+    // Gate case 2's grant lookup. The stub emulates the SQL TTL predicate: a row
+    // comes back only when the test says a LIVE grant exists — an expired grant is
+    // exactly "no row matches expiresAt > now", which Postgres answers as [].
+    if (/SELECT 1 FROM "DeviceJoinGrants"/i.test(statement)) {
+      return { rows: opts.joinGrant === true ? [{ '?column?': 1 }] : [] }
     }
     // Joining gate, case 4: any attestation row exists for this uuid.
     if (/SELECT 1 FROM "DeviceAttestations"/i.test(statement)) {
@@ -268,6 +294,47 @@ describe('getAttestationChallenge', () => {
     try { await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4) } catch { rejected2 = true }
     expect(rejected2).to.equal(true)
     expect(sql3.some(({ statement }) => /INSERT INTO "AttestationChallenges"/i.test(statement))).to.equal(false)
+  })
+
+  it('a live join grant lets a joining device attest with null credentials (GRANT-2)', async () => {
+    // The device joined at registerSecret time (grant written), so its ordinary silent
+    // launch attestation — null nickName/secret — passes gate case 2 via the grant.
+    const sql = stubPsql({ registered: [REGISTERED_IDENTITY], joinGrant: true })
+    const nonce = await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4)
+    expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
+    // The challenge is minted for the joining device (its own deviceUUID hash).
+    const insert = sql.find(({ statement }) => /INSERT INTO "AttestationChallenges"/i.test(statement))
+    expect(insert.params[3]).to.equal(sha256hex(OTHER_DEVICE_UUID_V4))
+    // The grant was consulted only because the credentials were absent/mismatched.
+    expect(sql.some(({ statement }) => /SELECT 1 FROM "DeviceJoinGrants"/i.test(statement))).to.equal(true)
+  })
+
+  it('a matching credential still short-circuits before the grant is consulted', async () => {
+    // The credential-oracle surface must not widen: with valid credentials the grant
+    // lookup never runs (case 2 returns on the match).
+    const sql = stubPsql({ registered: [REGISTERED_IDENTITY], joinGrant: true })
+    const nonce = await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4, 'Ada', 'correct-horse')
+    expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
+    expect(sql.some(({ statement }) => /SELECT 1 FROM "DeviceJoinGrants"/i.test(statement))).to.equal(false)
+  })
+
+  it('an expired or absent join grant leaves the existing credential error (GRANT-2/GRANT-4)', async () => {
+    // No grant at all (also the expired case: the stub answers an expired lookup with
+    // no rows, exactly as Postgres answers `expiresAt > now` for a stale row).
+    const sql = stubPsql({ registered: [REGISTERED_IDENTITY] })
+    let thrown
+    try { await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4) } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+    expect(thrown.message).to.equal('try different combination of nickName/secret')
+    expect(sql.some(({ statement }) => /INSERT INTO "AttestationChallenges"/i.test(statement))).to.equal(false)
+
+    // The expiry is enforced by SQL, which the stub cannot evaluate — so pin the
+    // predicate and the bound: dropping `expiresAt > $3` (or passing a stale/absent
+    // "now") would silently make grants immortal and this test fails.
+    const lookup = sql.find(({ statement }) => /SELECT 1 FROM "DeviceJoinGrants"/i.test(statement))
+    expect(lookup).to.not.equal(undefined)
+    expect(lookup.statement).to.contain('"expiresAt" > $3')
+    expect(Number(lookup.params[2])).to.be.closeTo(Date.now(), 5000)
   })
 
   it('matches registered credentials case-insensitively through the gate (GATE-2 mixed-case uuid)', async () => {
@@ -564,6 +631,29 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     expect(wroteRecord(sql3)).to.equal(false)
   })
 
+  it('deletes the pair\'s join grants after a successful record — single use (GRANT-4)', async () => {
+    const sql = stubPsql()
+    const ok = await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_UUID_V4)
+    expect(ok).to.equal(true)
+    const deleteGrants = sql.find(({ statement }) => /DELETE FROM "DeviceJoinGrants"/i.test(statement))
+    expect(deleteGrants).to.not.equal(undefined)
+    // Bound to the recorded pair only: uuid (lower-cased) + the presenting device's hash.
+    expect(deleteGrants.statement).to.contain('"uuid" = $1')
+    expect(deleteGrants.statement).to.contain('"deviceUUIDHash" = $2')
+    expect(deleteGrants.params).to.deep.equal([DEVICE_UUID.toLowerCase(), sha256hex(DEVICE_UUID_V4)])
+    // The consume runs after the record upsert — the row stands on its own (case 1) afterwards.
+    const recordIdx = sql.findIndex(({ statement }) => /INSERT INTO "DeviceAttestations"/i.test(statement))
+    const deleteIdx = sql.findIndex(({ statement }) => /DELETE FROM "DeviceJoinGrants"/i.test(statement))
+    expect(deleteIdx).to.be.greaterThan(recordIdx)
+  })
+
+  it('a failing grant consume does not fail the record — the row and true stand', async () => {
+    const sql = stubPsql({ joinGrantDeleteError: true })
+    const ok = await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, DEVICE_UUID_V4)
+    expect(ok).to.equal(true)
+    expect(wroteRecord(sql)).to.equal(true)
+  })
+
   it('updates the existing row on uuid rotation instead of inserting a new one (ROT-1)', async () => {
     // After a uuid rotation the device redeems a challenge issued under the NEW uuid;
     // the gate is stubbed as passed (ownRow) so this test pins the upsert shape alone —
@@ -636,6 +726,180 @@ describe('recordDeviceAttestation — challenge lifecycle', () => {
     // Before the nonce is consumed — the device's challenge survives for retry.
     expect(sql.some(({ statement }) => /UPDATE "Attestation/i.test(statement))).to.equal(false)
     expect(wroteRecord(sql)).to.equal(false)
+  })
+})
+
+describe('registerSecret — join grant (GRANT-1)', () => {
+  // A registered identity the join branch matches: nickName 'ada', secret 'correct-horse'.
+  const JOIN_SECRET = 'correct-horse'
+  const registeredRow = {
+    uuid: DEVICE_UUID,
+    nickName: 'ada',
+    secret: sha256hex(JOIN_SECRET),
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z'
+  }
+
+  it('writes exactly one DeviceJoinGrants row on a join with a valid deviceUUID', async () => {
+    const sql = stubPsql({ registered: [registeredRow] })
+    const secret = await registerSecret(DEVICE_UUID, 'Ada', JOIN_SECRET, DEVICE_UUID_V4)
+
+    // The registration response is unchanged — the existing identity is returned.
+    expect(secret.nickName).to.equal('ada')
+    expect(secret.uuid).to.equal(DEVICE_UUID)
+
+    const grant = sql.find(({ statement }) => /INSERT INTO "DeviceJoinGrants"/i.test(statement))
+    expect(grant).to.not.equal(undefined)
+    // uuid lower-cased, deviceUUIDHash = sha256 hex, expiresAt ~ now + TTL.
+    expect(grant.params[0]).to.equal(DEVICE_UUID.toLowerCase())
+    expect(grant.params[1]).to.equal(sha256hex(DEVICE_UUID_V4))
+    const ttl = Number(grant.params[2]) - Date.now()
+    expect(ttl).to.be.closeTo(attest.DEVICE_JOIN_GRANT_TTL_MS, 5000)
+    // Exactly one grant row for this join.
+    expect(sql.filter(({ statement }) => /INSERT INTO "DeviceJoinGrants"/i.test(statement))).to.have.lengthOf(1)
+  })
+
+  it('a malformed deviceUUID never fails registration and writes no grant', async () => {
+    const sql = stubPsql({ registered: [registeredRow] })
+    const secret = await registerSecret(DEVICE_UUID, 'Ada', JOIN_SECRET, 'not-a-uuid')
+    expect(secret.nickName).to.equal('ada')
+    expect(sql.some(({ statement }) => /INSERT INTO "DeviceJoinGrants"/i.test(statement))).to.equal(false)
+  })
+
+  it('an absent deviceUUID writes no grant', async () => {
+    const sql = stubPsql({ registered: [registeredRow] })
+    const secret = await registerSecret(DEVICE_UUID, 'Ada', JOIN_SECRET)
+    expect(secret.nickName).to.equal('ada')
+    expect(sql.some(({ statement }) => /INSERT INTO "DeviceJoinGrants"/i.test(statement))).to.equal(false)
+  })
+
+  it('a fresh registration writes no grant (case 3 covers the device anyway)', async () => {
+    // No Secrets row for the nickName → fresh-registration branch.
+    const sql = stubPsql({ registered: [] })
+    const secret = await registerSecret(OTHER_UUID, 'newbie', JOIN_SECRET, DEVICE_UUID_V4)
+    expect(secret.nickName).to.equal('newbie')
+    expect(sql.some(({ statement }) => /INSERT INTO "DeviceJoinGrants"/i.test(statement))).to.equal(false)
+    // A Secrets row IS written on the fresh path.
+    expect(sql.some(({ statement }) => /INSERT INTO "Secrets"/i.test(statement))).to.equal(true)
+  })
+
+  it('releases the connection on the join path (BE-1)', async () => {
+    stubPsql({ registered: [registeredRow] })
+    let cleans = 0
+    patch(psql, 'clean', async () => { cleans++ })
+    await registerSecret(DEVICE_UUID, 'Ada', JOIN_SECRET, DEVICE_UUID_V4)
+    expect(cleans).to.equal(1)
+  })
+})
+
+describe('resetSecret — attestation gate (RST)', () => {
+  it('returns true when a live DeviceAttestations row exists (RST-1)', async () => {
+    const sql = stubPsql({ attestedRow: true })
+    const ok = await resetSecret(DEVICE_UUID, DEVICE_UUID_V4, 'ios')
+    expect(ok).to.equal(true)
+    // Bound to the presenting device's hash + lower-cased uuid; nothing is mutated.
+    const check = sql.find(({ statement }) => /SELECT 1 FROM "DeviceAttestations"/i.test(statement))
+    expect(check.params).to.deep.equal([DEVICE_UUID.toLowerCase(), sha256hex(DEVICE_UUID_V4)])
+    expect(sql.some(({ statement }) => /DELETE|UPDATE|INSERT/i.test(statement))).to.equal(false)
+  })
+
+  it('throws when no attested row exists (RST-2)', async () => {
+    stubPsql({ attestedRow: false })
+    let thrown
+    try { await resetSecret(DEVICE_UUID, DEVICE_UUID_V4, 'ios') } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+    expect(thrown.message).to.equal('Secret reset requires an attested device')
+  })
+
+  it('rejects invalid uuid / deviceUUID / platform shapes before any DB read', async () => {
+    // Each malformed shape throws before a DeviceAttestations read happens.
+    const cases = [
+      ['not-a-uuid', DEVICE_UUID_V4, 'ios'],
+      [DEVICE_UUID, 'not-a-uuid', 'ios'],
+      [DEVICE_UUID, DEVICE_UUID_V4, 'windows']
+    ]
+    for (const [u, d, p] of cases) {
+      const sql = stubPsql({ attestedRow: true })
+      let thrown
+      try { await resetSecret(u, d, p) } catch (error) { thrown = error }
+      expect(thrown, `${u}/${d}/${p}`).to.be.an('error')
+      expect(sql.some(({ statement }) => /SELECT 1 FROM "DeviceAttestations"/i.test(statement))).to.equal(false)
+    }
+  })
+
+  it('releases the connection on success and on every throw path (BE-1)', async () => {
+    // Success path cleans.
+    stubPsql({ attestedRow: true })
+    let cleans = 0
+    patch(psql, 'clean', async () => { cleans++ })
+    await resetSecret(DEVICE_UUID, DEVICE_UUID_V4, 'ios')
+    expect(cleans).to.equal(1)
+
+    // Throw path (no attested row) also cleans.
+    stubPsql({ attestedRow: false })
+    cleans = 0
+    patch(psql, 'clean', async () => { cleans++ })
+    let thrown
+    try { await resetSecret(DEVICE_UUID, DEVICE_UUID_V4, 'ios') } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+    expect(cleans).to.equal(1)
+  })
+})
+
+describe('attestation controller connection hygiene (BE-1)', () => {
+  const countCleans = () => {
+    let cleans = 0
+    patch(psql, 'clean', async () => { cleans++ })
+    return () => cleans
+  }
+
+  it('getAttestationChallenge cleans on success and on a throw path', async () => {
+    stubPsql()
+    const cleans = countCleans()
+    await getAttestationChallenge(DEVICE_UUID, 'ios', DEVICE_UUID_V4)
+    expect(cleans()).to.equal(1)
+
+    // Throw path: malformed uuid — the validation happens after connect, inside the try.
+    stubPsql()
+    const cleans2 = countCleans()
+    let thrown
+    try { await getAttestationChallenge('not-a-uuid', 'ios', DEVICE_UUID_V4) } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+    expect(cleans2()).to.equal(1)
+  })
+
+  it('recordDeviceAttestation cleans on success and on a throw path', async () => {
+    const verifyModule = require('../lambda-fns/controllers/attestation/_verifyAttestation.ts')
+    patch(verifyModule, 'verifyAppleAttestation', async () => ({ environment: 'production', publicKey: 'stub-pem' }))
+    const proof = crypto.randomBytes(400).toString('base64')
+
+    stubPsql()
+    const cleans = countCleans()
+    await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, KEY_ID, DEVICE_UUID_V4)
+    expect(cleans()).to.equal(1)
+
+    // Throw path: already-consumed nonce.
+    stubPsql({ consumed: true })
+    const cleans2 = countCleans()
+    let thrown
+    try { await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, proof, KEY_ID, DEVICE_UUID_V4) } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+    expect(cleans2()).to.equal(1)
+  })
+
+  it('revokeDeviceAttestation cleans on success and on a throw path', async () => {
+    stubPsql()
+    const cleans = countCleans()
+    await revokeDeviceAttestation(DEVICE_UUID, 'ios', DEVICE_UUID_V4)
+    expect(cleans()).to.equal(1)
+
+    // Throw path: malformed uuid.
+    stubPsql()
+    const cleans2 = countCleans()
+    let thrown
+    try { await revokeDeviceAttestation('not-a-uuid', 'ios', DEVICE_UUID_V4) } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+    expect(cleans2()).to.equal(1)
   })
 })
 
@@ -786,6 +1050,35 @@ describe('additive GraphQL wiring', () => {
     expect(recordBlock).to.contain('secret: String')
     expect(revokeBlock).to.not.contain('nickName')
     expect(revokeBlock).to.not.contain('secret:')
+  })
+
+  it('exposes resetSecret and the optional registerSecret deviceUUID arg (GRANT-1/RST wiring)', () => {
+    const schema = read('../graphql/schema.graphql')
+    const resetBlock = schema.match(/resetSecret\([\s\S]*?\): Boolean!/)?.[0]
+    expect(resetBlock).to.be.a('string')
+    expect(resetBlock).to.contain('uuid: String!')
+    expect(resetBlock).to.contain('deviceUUID: String!')
+    expect(resetBlock).to.contain('platform: String!')
+    // registerSecret's deviceUUID is optional/additive — no `!` on the arg.
+    const registerBlock = schema.match(/registerSecret\([\s\S]*?\): Secret!/)?.[0]
+    expect(registerBlock).to.be.a('string')
+    expect(registerBlock).to.contain('deviceUUID: String')
+    expect(registerBlock).to.not.contain('deviceUUID: String!')
+  })
+
+  it('resolves resetSecret and forwards the new registerSecret arg through the dispatcher', () => {
+    const resolvers = read('../lib/resources/resolvers.ts')
+    expect(resolvers).to.contain("{ typeName: 'Mutation', fieldName: 'resetSecret' }")
+
+    const index = read('../lambda-fns/index.ts')
+    expect(index).to.contain("from './controllers/secrets/reset'")
+    const resetEntry = index.match(/resetSecret:\s*\{[\s\S]*?\}/)?.[0]
+    expect(resetEntry).to.be.a('string')
+    expect(resetEntry).to.contain('resolver: resetSecret')
+    expect(resetEntry).to.contain('getArgs: (args) => [args.uuid, args.deviceUUID, args.platform]')
+    const registerEntry = index.match(/registerSecret:\s*\{[\s\S]*?\}/)?.[0]
+    expect(registerEntry).to.be.a('string')
+    expect(registerEntry).to.contain('getArgs: (args) => [args.uuid, args.nickName, args.secret, args.deviceUUID ?? null]')
   })
 
   it('registers all three resolvers and lambda handlers', () => {
