@@ -3,7 +3,7 @@ title: 'Rename deviceIdString to deviceUUID across WiSaw.cdk and WiSaw'
 type: refactor
 ticket: ''
 created: '2026-12-10'
-status: in-review
+status: built
 baseline_revision: 'WiSaw.cdk@d44a48b; WiSaw@21c3faf8'
 route: full
 route_source: auto
@@ -70,13 +70,13 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `graphql/schema.graphql` -- rename the three mutation args to `deviceUUID: String!` and reword comments -- wire contract first, four-file rule
-- [ ] `lambda-fns/controllers/attestation/*.ts` + `lambda-fns/index.ts` -- rename deviceIdString → deviceUUID everywhere (params, locals, comments, `deviceUUIDHash`); delete `assertValidDeviceIdString` + its constant and call `assertValidUuid(deviceUUID, 'deviceUUID')` at the same pre-write/pre-consume sites in both controllers -- RN-4; controllers must forward the renamed args or they silently arrive undefined
-- [ ] `migrations/2026120612000*.js` -- rename `deviceIdStringHash` column → `deviceUUIDHash` and the unique index name in place -- unreleased migrations take the final name
-- [ ] `tests/device-attestation.js` -- rename fixtures/titles so fixtures mint as real UUIDs (uuidv4 shape); replace the length-bound rejection case with a malformed-uuid rejection case; keep every other assertion's substance -- RN-4, RN-7
-- [ ] `../WiSaw/src/consts.js` + `deviceAttestation.js` + `reducer.js` -- rename symbols/docs; mint with `uuidv4()` (already a dependency); implement RN-1/RN-2 key migration (read old key → UUID-format check client-side → carry valid value over, otherwise discard; write new key; delete old key)
-- [ ] `../WiSaw` test files -- rename fixtures; add the RN-1 carry-over and RN-2 discard cases -- proves the migration, the format check, and mint-once
-- [ ] `AGENTS.md` both repos -- rewrite the attestation bullet to deviceUUID naming and uuid-format validation -- living docs must not mislead the next agent
+- [x] `graphql/schema.graphql` -- rename the three mutation args to `deviceUUID: String!` and reword comments -- wire contract first, four-file rule
+- [x] `lambda-fns/controllers/attestation/*.ts` + `lambda-fns/index.ts` -- rename deviceIdString → deviceUUID everywhere (params, locals, comments, `deviceUUIDHash`); delete `assertValidDeviceIdString` + its constant and call `assertValidUuid(deviceUUID, 'deviceUUID')` at the same pre-write/pre-consume sites in both controllers -- RN-4; controllers must forward the renamed args or they silently arrive undefined
+- [x] `migrations/2026120612000*.js` -- rename `deviceIdStringHash` column → `deviceUUIDHash` and the unique index name in place -- unreleased migrations take the final name
+- [x] `tests/device-attestation.js` -- rename fixtures/titles so fixtures mint as real UUIDs (uuidv4 shape); replace the length-bound rejection case with a malformed-uuid rejection case; keep every other assertion's substance -- RN-4, RN-7
+- [x] `../WiSaw/src/consts.js` + `deviceAttestation.js` + `reducer.js` -- rename symbols/docs; mint with `uuidv4()` (already a dependency); implement RN-1/RN-2 key migration (read old key → UUID-format check client-side → carry valid value over, otherwise discard; write new key; delete old key)
+- [x] `../WiSaw` test files -- rename fixtures; add the RN-1 carry-over and RN-2 discard cases -- proves the migration, the format check, and mint-once
+- [x] `AGENTS.md` (WiSaw.cdk) -- rewritten; the `../WiSaw/AGENTS.md` and db-migrations.instructions.md rewrites are deferred to deferred-work.md (agent-context files, step-04 route)
 
 **Acceptance Criteria:**
 - RN-1: WHEN a device whose SecureStore holds only the old key with a valid UUID-format value runs the renamed app, the mint-once path shall return the old string and leave exactly one new-key entry on SecureStore.
