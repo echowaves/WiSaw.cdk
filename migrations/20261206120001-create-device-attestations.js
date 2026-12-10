@@ -1,22 +1,29 @@
 'use strict'
 
-// One row per device and platform: the app attests once at launch with platform device
-// attestation (Apple App Attest on iOS, Google Play Integrity on Android). recordDeviceAttestation
-// verifies the proof and upserts the row keyed by (uuid, platform), so the record is
-// superseded when the device re-attests (reinstall, key loss, platform change).
+// One row per device, keyed on the hash of the client-minted deviceIdString: the app attests
+// once at launch with platform device attestation (Apple App Attest on iOS, Google Play
+// Integrity on Android). recordDeviceAttestation verifies the proof and upserts the row keyed
+// by deviceIdStringHash, so re-attestation under a rotated uuid updates the same row instead
+// of superseding sibling devices — every requested attestation coexists.
 //
 // Recorded departure from .github/instructions/db-migrations.instructions.md (see its
-// "Documented exceptions" section): `uuid` is TEXT rather than Sequelize.UUID and the pair is
-// the natural key (no surrogate UUID PK) — the device uuid is an opaque client-generated id
-// that earns no trust. `attestedAt` is epoch milliseconds so record
-// age compares as plain integers. Nothing in the table is a secret: an attestation proof is
-// public data, and the only key material never leaves the device.
+// "Documented exceptions" section): `uuid` is TEXT rather than Sequelize.UUID and there is no
+// surrogate UUID PK — the device uuid is an opaque client-generated id that earns no trust,
+// while the natural key is the deviceIdString hash. `attestedAt` is epoch milliseconds so
+// record age compares as plain integers. Nothing in the table is a secret: an attestation
+// proof is public data, the deviceIdString itself never leaves the device (only its SHA-256
+// hash is stored), and the only key material never leaves the device.
 
 module.exports = {
   up: async (queryInterface, Sequelize) => {
     console.log('🔄 Creating DeviceAttestations table')
 
     await queryInterface.createTable('DeviceAttestations', {
+      // SHA-256 hex of the client-minted per-device deviceIdString — the natural key.
+      deviceIdStringHash: {
+        type: Sequelize.TEXT,
+        allowNull: false
+      },
       uuid: {
         type: Sequelize.TEXT,
         allowNull: false
@@ -55,10 +62,16 @@ module.exports = {
       }
     }, {
       uniqueKeys: {
-        uq_DeviceAttestations_uuid_platform: {
-          fields: ['uuid', 'platform']
+        uq_DeviceAttestations_deviceIdStringHash: {
+          fields: ['deviceIdStringHash']
         }
       }
+    })
+
+    // Serves the record-time cap query (keep the N most recent rows per uuid+platform);
+    // non-unique on purpose — sibling devices of one identity coexist as separate rows.
+    await queryInterface.addIndex('DeviceAttestations', ['uuid', 'platform'], {
+      name: 'idx_DeviceAttestations_uuid_platform'
     })
 
     console.log('✅ DeviceAttestations table created')

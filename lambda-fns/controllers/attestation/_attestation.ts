@@ -2,6 +2,8 @@ import { createHash } from 'crypto'
 
 import psql from '../../psql'
 
+import { _hash } from '../secrets/_hash'
+
 // Challenges are single-use and short-lived: the app fetches one at launch and redeems it
 // in the same session via recordDeviceAttestation. 10 minutes covers a slow cold start
 // without leaving a wide replay window open.
@@ -12,6 +14,15 @@ export const ATTESTATION_CHALLENGE_TTL_MS = 10 * 60 * 1000
 // an orphaned row (app killed between fetch and record) expires after the TTL
 // and the cap query below ignores it.
 export const ATTESTATION_MAX_LIVE_CHALLENGES = 3
+
+// Self-healing bound on table growth and planted-row surface: keep at most the N most recent
+// rows per (uuid, platform), trimmed at record time. A uuid-knower can exhaust the slots with
+// junk rows only until the honest device's next record trims them back — bounded, self-healing.
+export const ATTESTATION_MAX_ROWS_PER_UUID_PLATFORM = 3
+
+// The client mints 64 hex chars; the bound is a shape check only (the stored column is always
+// fixed-length SHA-256 hex), capping how much junk a caller can park in-flight before hashing.
+export const ATTESTATION_DEVICE_ID_STRING_MAX_LENGTH = 128
 
 // base64url of a 32-byte random nonce — the exact shape getAttestationChallenge mints.
 export const ATTESTATION_NONCE_RE = /^[A-Za-z0-9_-]{43}$/
@@ -28,6 +39,67 @@ export const ATTESTATION_KEY_ID_RE = /^[A-Za-z0-9+/_=-]{1,128}$/
 // Attestation proofs are CBOR (App Attest) or JWT (Play Integrity), a few KB at most.
 // Anything beyond this cap is not a real proof — bound the buffer before doing more with it.
 export const ATTESTATION_MAX_BYTES = 32 * 1024
+
+// Shape check before any DB work or nonce consumption (FMT-1): the raw string never leaves
+// the device, so the server only bounds what it is willing to hash.
+export function assertValidDeviceIdString (deviceIdString: string): void {
+  if (typeof deviceIdString !== 'string' || deviceIdString.length === 0 ||
+      deviceIdString.length > ATTESTATION_DEVICE_ID_STRING_MAX_LENGTH) {
+    throw new Error('Invalid deviceIdString')
+  }
+}
+
+interface StoredIdentityRow {
+  nickName: string
+  secret: string
+}
+
+function credentialsMatch (row: StoredIdentityRow, nickName: unknown, secret: unknown): boolean {
+  if (typeof nickName !== 'string' || typeof secret !== 'string' || secret === '') return false
+  // register stores nickName lower-cased and the secret as a SHA-256 hex hash.
+  return row.nickName === nickName.toLowerCase() && row.secret === _hash(secret)
+}
+
+// The four-case joining gate, shared by getAttestationChallenge (before minting) and
+// recordDeviceAttestation (after consuming): state can change between the two calls, so it
+// runs at both. A record-time reject keeps the nonce consumed (proof-rejection semantics).
+export async function assertAttestationJoiningAllowed (
+  uuid: string,
+  deviceIdStringHash: string,
+  nickName: unknown,
+  secret: unknown
+): Promise<void> {
+  // Case 1: the presenting device already has a row under this uuid — re-attesting.
+  const own = await psql.query(
+    `SELECT 1 FROM "DeviceAttestations" WHERE "deviceIdStringHash" = $1 AND "uuid" = $2 LIMIT 1`,
+    [deviceIdStringHash, uuid]
+  )
+  if (own.rows.length > 0) return
+
+  // Case 2: the identity is registered — joining it requires the registered credentials.
+  const registered = await psql.query(
+    `SELECT "nickName", "secret" FROM "Secrets" WHERE "uuid" = $1 LIMIT 1`,
+    [uuid]
+  )
+  if (registered.rows.length > 0) {
+    if (!credentialsMatch(registered.rows[0], nickName, secret)) {
+      throw new Error('try different combination of nickName/secret')
+    }
+    return
+  }
+
+  // Case 4: attested but unregistered — anonymous identities are device-bound and cannot
+  // be joined (there is no registered secret to prove membership).
+  const anyRow = await psql.query(
+    `SELECT 1 FROM "DeviceAttestations" WHERE "uuid" = $1 LIMIT 1`,
+    [uuid]
+  )
+  if (anyRow.rows.length > 0) {
+    throw new Error('This identity cannot be joined from another device')
+  }
+
+  // Case 3: nothing anywhere for this uuid — a fresh anonymous identity, allowed.
+}
 
 // Put a keyId into the exact shape node-app-attest compares it against: standard
 // base64 with padding (a 32-byte digest('base64') is 44 chars ending in '=').

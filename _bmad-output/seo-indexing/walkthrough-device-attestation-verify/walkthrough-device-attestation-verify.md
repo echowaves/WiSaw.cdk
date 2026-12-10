@@ -21,6 +21,8 @@ Walk it block by block. Say "done" when a block is accepted — nothing is accep
 
 Blocks 4–9 were accepted in bulk at wrap-up; their content was presented through the narrative plus the bmad-review findings woven in above. Dispositions landed on the branch: doc fixes (`cdc9609`), autofix reverts making PR #19 deployable as pure additive attestation (`3fde6b7`, `31b7033`), and the cheap correctness fixes (`183bd9c`). The deviceSecret model is locked in Block 8 and recorded in `_bmad-output/deferred-work.md`, both paired plans, and the app-repo plan — implementation is a follow-up task across both repos. Deferred to that task: (uuid, platform) index, cap TOCTOU, Google-path tests, NODEJS_24_X decision note in the PR body. Optional ops work: move the GCP service-account JSON out of Lambda env to SSM.
 
+**Naming clarification (user, 2026-12-09, at implementation start):** the per-device identifier is finalized as **`deviceIdString`** — a random string minted once on first app open, stored in SecureStore, never changes on that device; it is the *only* identifier bound to the native attestation proof. Block 8's `deviceSecret` is the same model under its final name (the "secret" wording dissolved: nick+secret are credentials that carry the uuid between devices, not the device identifier). Scope confirmed: this change is attestation *initialization* across front and backend only — request validation against recorded attestations is a separate later initiative. **Implemented 2026-12-09** on `feat/device-bound-capture` in both repos; plan: `_bmad-output/seo-indexing/plan-device-id-string-attestation.md`.
+
 ## 1 · Intent
 
 From PR #19's body (the covering ticket for this branch), verbatim:

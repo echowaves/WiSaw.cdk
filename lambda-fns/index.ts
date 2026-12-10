@@ -115,6 +115,7 @@ interface AppSyncEvent {
     nonce: string
     attestation: string
     keyId?: string | null
+    deviceIdString: string
     waveUuid: string
     name: string
     radius: number
@@ -267,15 +268,15 @@ const mutationHandlers: Record<string, HandlerDefinition> = {
   },
   getAttestationChallenge: {
     resolver: getAttestationChallenge,
-    getArgs: (args) => [args.uuid, args.platform]
+    getArgs: (args) => [args.uuid, args.platform, args.deviceIdString, args.nickName ?? null, args.secret ?? null]
   },
   recordDeviceAttestation: {
     resolver: recordDeviceAttestation,
-    getArgs: (args) => [args.uuid, args.platform, args.nonce, args.attestation, args.keyId]
+    getArgs: (args) => [args.uuid, args.platform, args.nonce, args.attestation, args.keyId ?? null, args.deviceIdString, args.nickName ?? null, args.secret ?? null]
   },
   revokeDeviceAttestation: {
     resolver: revokeDeviceAttestation,
-    getArgs: (args) => [args.uuid]
+    getArgs: (args) => [args.uuid, args.platform, args.deviceIdString]
   },
   watchPhoto: {
     resolver: watchPhoto,

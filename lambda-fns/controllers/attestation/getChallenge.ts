@@ -3,21 +3,38 @@ import { randomBytes } from 'crypto'
 import psql from '../../psql'
 import { assertValidUuid } from '../../utilities/assertValidUuid'
 
+import { _hash } from '../secrets/_hash'
+
 import {
   ATTESTATION_CHALLENGE_TTL_MS,
   ATTESTATION_MAX_LIVE_CHALLENGES,
+  assertAttestationJoiningAllowed,
+  assertValidDeviceIdString,
   normalizePlatform,
   pruneExpiredAttestationChallenges
 } from './_attestation'
 
 // Additive launch-attestation mutation: mints a single-use nonce the app must
 // redeem with recordDeviceAttestation. Never required by any existing mutation
-// — calling this is always optional for the client.
-export default async function main (uuid: string, platform: string): Promise<string> {
+// — calling this is always optional for the client. The nonce row records the
+// presenting deviceIdString's hash, so redemption is bound to the same device.
+export default async function main (
+  uuid: string,
+  platform: string,
+  deviceIdString: string,
+  nickName?: string | null,
+  secret?: string | null
+): Promise<string> {
   await psql.connect()
 
   assertValidUuid(uuid, 'uuid')
   const normalizedPlatform = normalizePlatform(platform)
+  assertValidDeviceIdString(deviceIdString)
+  const deviceIdStringHash = _hash(deviceIdString)
+
+  // The joining gate runs before any write: a device that may not join this
+  // identity gets no challenge row and burns nothing.
+  await assertAttestationJoiningAllowed(uuid.toLowerCase(), deviceIdStringHash, nickName, secret)
 
   const live = await psql.query(
     `SELECT COUNT(*)::int AS "count" FROM "AttestationChallenges"
@@ -32,9 +49,9 @@ export default async function main (uuid: string, platform: string): Promise<str
   const now = Date.now()
 
   await psql.query(
-    `INSERT INTO "AttestationChallenges" ("nonce", "uuid", "platform", "createdAt", "expiresAt")
-     VALUES ($1, $2, $3, $4, $5)`,
-    [nonce, uuid.toLowerCase(), normalizedPlatform, now, now + ATTESTATION_CHALLENGE_TTL_MS]
+    `INSERT INTO "AttestationChallenges" ("nonce", "uuid", "platform", "deviceIdStringHash", "createdAt", "expiresAt")
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [nonce, uuid.toLowerCase(), normalizedPlatform, deviceIdStringHash, now, now + ATTESTATION_CHALLENGE_TTL_MS]
   )
 
   // Best-effort retention; failure here never breaks challenge issuance.

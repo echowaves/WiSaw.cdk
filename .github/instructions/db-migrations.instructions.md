@@ -31,9 +31,11 @@ Deliberate departures already accepted in this repo — do NOT "correct" these b
 without re-reading the ticket that recorded them:
 - `DeviceAttestations` (migration `20261206120001-create-device-attestations.js`): `uuid` is TEXT, not
   `Sequelize.UUID`, because the device uuid is an opaque client-generated id that earns no trust. The
-  natural key is the `(uuid, platform)` pair (`uq_DeviceAttestations_uuid_platform`) — there is no
-  surrogate UUID PK. `attestedAt` is `Sequelize.BIGINT` epoch milliseconds, not `DATE`, so record age
-  compares as plain integers.
+  natural key is `deviceIdStringHash` (SHA-256 hex of the client-minted per-device deviceIdString —
+  `uq_DeviceAttestations_deviceIdStringHash`) — there is no surrogate UUID PK; uuid and platform are
+  stored attributes updated on re-attestation, with a non-unique `idx_DeviceAttestations_uuid_platform`
+  index serving the record-time cap query. `attestedAt` is `Sequelize.BIGINT` epoch milliseconds, not
+  `DATE`, so record age compares as plain integers.
 - `AttestationChallenges` (migration `20261206120002-create-attestation-challenges.js`): the PK is the
   single-use `nonce` (TEXT — a 43-char base64url string), not a UUID. `uuid` is TEXT for the same reason
   as above. `createdAt`/`expiresAt`/`consumedAt` are `Sequelize.BIGINT` epoch milliseconds so the nonce

@@ -548,26 +548,46 @@ type Mutation {
 
   # Launch device attestation (Apple App Attest / Google Play Integrity).
   # Additive only: nothing else on this API requires attestation yet.
+  # deviceIdString is the client-minted per-device identifier — it never changes
+  # on that device and is the only thing bound to the native proof; the server
+  # stores its hash only. nickName/secret are supplied only when THIS device is
+  # joining an identity another device already registered (the restore path);
+  # a fresh anonymous device sends neither.
   getAttestationChallenge(
     uuid: String!
     platform: String!
+    deviceIdString: String!
+    nickName: String
+    secret: String
   ): String!
 
   # Verification failure is a GraphQL error, never a false payload: clients
   # should treat "returned true" as the only success signal and retry-by-relaunch
   # on any error. (Boolean! is kept for the mutation-result shape shared with the
-  # other Boolean mutations.)
+  # other Boolean mutations.) The joining gate re-checks at record time: if an
+  # identity was registered between challenge and record, nickName/secret must be
+  # presented here as well.
   recordDeviceAttestation(
     uuid: String!
     platform: String!
     nonce: String!
     attestation: String!
     keyId: String
+    deviceIdString: String!
+    nickName: String
+    secret: String
   ): Boolean!
 
-  # Additive revocation: a secret set/reset invalidates the attestation for the
-  # identity being (re)bound or abandoned. Idempotent — true even with no row.
-  revokeDeviceAttestation(uuid: String!): Boolean!
+  # Per-device revocation: deletes only the presenting device's row — a caller
+  # must know that device's deviceIdString, so a stranger holding a public uuid
+  # cannot revoke (or DoS) another device's attestation. Called when a device
+  # abandons its identity (register with a different uuid, reset). Idempotent —
+  # true even with no matching row.
+  revokeDeviceAttestation(
+    uuid: String!
+    platform: String!
+    deviceIdString: String!
+  ): Boolean!
 
   # Mutation triggers subscription - called by Lambda to notify clients
   _notifyPhotoUploadComplete(
