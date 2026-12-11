@@ -435,18 +435,21 @@ type Mutation {
 
   # Attestation-gated forgotten-secret RESET: the OLD secret is neither required nor
   # accepted — a live DeviceAttestations row for (uuid, deviceUUIDHash) IS the
-  # authorization. The server must see the device as attested for this uuid, the
-  # nickName must match the row's registered nick (case-insensitively — no rename
-  # semantics), then the Secrets row's secret is replaced with the hash of newSecret
-  # and the updated Secret is returned. The attestation row survives by design:
-  # the identity (uuid + nick) persists across a reset.
+  # authorization, so a secret can only be reset from a device carrying this
+  # identity's attestation (the device on which it was established or later joined).
+  # The server must see the device as attested for this uuid, the nickName must match
+  # the registered nick (case-insensitively — no rename semantics), then the Secrets
+  # row's secret is replaced with SHA-256(newSecret) and true is returned. The new
+  # secret exists ONLY as the server-side hash — it is never returned or persisted
+  # by the server. The attestation row survives by design: the identity
+  # (uuid + nick) persists across a reset.
   resetSecret(
     uuid: String!
     nickName: String!
     deviceUUID: String!
     platform: String!
     newSecret: String!
-  ): Secret!
+  ): Boolean!
 
 # freindship management 
   createFriendship(

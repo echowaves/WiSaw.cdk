@@ -1,10 +1,6 @@
 import dayjs from 'dayjs'
 
-import { plainToClass } from 'class-transformer'
-
 import psql from '../../psql'
-
-import Secret from '../../models/secret'
 
 import { attestContext } from '../attestation/_attestation'
 import { _hash } from './_hash'
@@ -39,22 +35,25 @@ function assertNickMatches (nickName: string, storedNick: unknown): void {
   }
 }
 
-// Attestation-gated forgotten-secret RESET (plan-reset-secret-with-secret-param):
-// the caller proves the device is attested (a live DeviceAttestations row for
-// (uuid, deviceUUIDHash)) and names the identity; the server then UPDATEs the
-// Secrets row's secret to _hash(newSecret) and returns it. The OLD secret is
-// neither required nor accepted — the live attestation IS the authorization.
-// The attestation row survives a successful reset by design: the identity
-// (uuid + nick) persists, same posture as updateSecret's rotation path. The row
-// check deliberately does NOT reuse assertAttestationJoiningAllowed — different
-// intent (authorization, not joining); the probe stays inline.
+// Attestation-gated forgotten-secret RESET (plan-reset-secret-with-secret-param,
+// renegotiated to Boolean!): the caller proves the device is attested (a live
+// DeviceAttestations row for (uuid, deviceUUIDHash)) and names the identity; the
+// server then UPDATEs the Secrets row's secret to _hash(newSecret) and returns
+// true — the new secret exists ONLY as this hash, never returned or persisted by
+// the server. A secret can only be reset on a device carrying the identity's
+// attestation. The OLD secret is neither required nor accepted — the live
+// attestation IS the authorization. The attestation row survives a successful
+// reset by design: the identity (uuid + nick) persists, same posture as
+// updateSecret's rotation path. The row check deliberately does NOT reuse
+// assertAttestationJoiningAllowed — different intent (authorization, not
+// joining); the probe stays inline.
 export default async function main (
   uuid: string,
   nickName: string,
   deviceUUID: string,
   platform: string,
   newSecret: string
-): Promise<Secret> {
+): Promise<boolean> {
   assertResetInputs(nickName, newSecret)
 
   try {
@@ -97,7 +96,7 @@ export default async function main (
       throw new Error('Failed to update secret')
     }
 
-    return plainToClass(Secret, updatedSecret[0])
+    return true
   } finally {
     // BE-1: the connection is released on success AND on every throw path.
     await psql.clean()

@@ -812,9 +812,9 @@ describe('resetSecret — attestation-gated forgotten-secret reset (RST)', () =>
   const reset = (uuid = DEVICE_UUID, nick = NICK, deviceUUID = DEVICE_UUID_V4, platform = 'ios', newSecret = NEW_SECRET) =>
     resetSecret(uuid, nick, deviceUUID, platform, newSecret)
 
-  it('updates the secret hash and returns the updated Secret (RST-1/RST-A)', async () => {
+  it('updates the secret hash to exactly one row and returns true (RST-1/RST-A)', async () => {
     const sql = stubPsql({ attestedRow: true, registered: [{ uuid: DEVICE_UUID, nickName: NICK }] })
-    const secret = await reset()
+    const result = await reset()
 
     // The UPDATE pins the new hash + the row's stored uuid/nick (not the raw arg
     // casing) — the secret column really becomes SHA-256(newSecret).
@@ -827,11 +827,9 @@ describe('resetSecret — attestation-gated forgotten-secret reset (RST)', () =>
     // attestation row IS the gate, so the UPDATE has no old-hash predicate.
     expect(update.statement.match(/"secret"/g)).to.have.lengthOf(1)
 
-    // The returned Secret is the updated row's shape.
-    expect(secret.uuid).to.equal(DEVICE_UUID)
-    expect(secret.nickName).to.equal(NICK)
-    // Secret model declares no `secret` field — update.ts's plainToClass mapping
-    // is the same pattern: hash the row carries, not the row itself.
+    // Boolean! contract (renegotiated 2026-12-10): the mutation never returns the
+    // secret or any row data — true, and nothing else, is the whole response.
+    expect(result).to.equal(true)
 
     // The gate probe ran first, bound to the presenting device's hash.
     const check = sql.find(({ statement }) => /SELECT 1 FROM "DeviceAttestations"/i.test(statement))
@@ -860,8 +858,7 @@ describe('resetSecret — attestation-gated forgotten-secret reset (RST)', () =>
   it('throws without writing when the nick matches case-insensitively only via the stored row', async () => {
     // Register stored a lower-cased nick; the caller may present any casing.
     const sql = stubPsql({ attestedRow: true, registered: [{ uuid: DEVICE_UUID, nickName: 'grace' }] })
-    const secret = await reset(DEVICE_UUID, 'GRACE', DEVICE_UUID_V4, 'ios', NEW_SECRET)
-    expect(secret.nickName).to.equal('grace')
+    expect(await reset(DEVICE_UUID, 'GRACE', DEVICE_UUID_V4, 'ios', NEW_SECRET)).to.equal(true)
     expect(anyWrite(sql)).to.equal(true) // the happy path DID write
   })
 
@@ -1150,7 +1147,7 @@ describe('additive GraphQL wiring', () => {
 
   it('exposes resetSecret and the optional registerSecret deviceUUID arg (GRANT-1/RST wiring)', () => {
     const schema = read('../graphql/schema.graphql')
-    const resetBlock = schema.match(/resetSecret\([\s\S]*?\): Secret!/)?.[0]
+    const resetBlock = schema.match(/resetSecret\([\s\S]*?\): Boolean!/)?.[0]
     expect(resetBlock).to.be.a('string')
     expect(resetBlock).to.contain('uuid: String!')
     expect(resetBlock).to.contain('nickName: String!')

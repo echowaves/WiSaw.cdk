@@ -22,9 +22,9 @@ context:
 
 **Problem:** `resetSecret(uuid, deviceUUID, platform): Boolean!` is a pure gate that mutates nothing — the app-side "reset" is an identity DETACH (local abandon + new uuid). The user wants reset to mean "I forgot my secret, let me set a new one" without knowing the old one, authorized by the device's live attestation instead of the old secret.
 
-**Approach:** Redefine `resetSecret` as `resetSecret(uuid, nickName, deviceUUID, platform, newSecret): Secret!` — the attestation gate (live `DeviceAttestations` row for (uuid, deviceUUIDHash)) stays; on pass, the server UPDATEs the `Secrets` row's secret to `_hash(newSecret)` and returns it. The app's screen offers Nickname (autocompleted from the store when attached) + New secret + Confirm secret — reusing the attach/creation form UX — and on success keeps the identity (uuid + nick), no local abandon.
+**Approach:** Redefine `resetSecret` as `resetSecret(uuid, nickName, deviceUUID, platform, newSecret): Boolean!` — the attestation gate (live `DeviceAttestations` row for (uuid, deviceUUIDHash)) stays; on pass, the server UPDATEs the `Secrets` row's secret to `_hash(newSecret)` and returns `true`. The new secret exists ONLY as the server-side hash — never returned or persisted by the server. The app's screen offers Nickname (autocompleted from the store when attached) + New secret + Confirm secret — reusing the attach/creation form UX — and on success keeps the identity (uuid + nick), no local abandon.
 
-**Decisions (2026-12-10):** (1) Detach drops the server gate — local abandon + existing best-effort `revokeDeviceAttestation`; resetSecret returns `Secret!`. (2) nickName must equal the registered nick for the uuid (case-insensitive); mismatch throws — no rename semantics. (3) Reset entry is a new "Forgot secret? Reset" action row on the active-identity view. (4) The stored ATTESTATION_RECORD_KEY survives a successful reset, unchanged (identity persists, same posture as secret rotation).
+**Decisions (2026-12-10):** (1) Detach drops the server gate — local abandon + existing best-effort `revokeDeviceAttestation`; resetSecret returns `Boolean!` (renegotiated from `Secret!` by the user the same day: the new secret must never travel back to the client — it lives only as the server hash; the (uuid, deviceUUIDHash) gate already restricts reset to a device carrying the identity's attestation). (2) nickName must equal the registered nick for the uuid (case-insensitive); mismatch throws — no rename semantics. (3) Reset entry is a new "Forgot secret? Reset" action row on the active-identity view. (4) The stored ATTESTATION_RECORD_KEY survives a successful reset, unchanged (identity persists, same posture as secret rotation).
 
 ## Boundaries & Constraints
 
@@ -73,7 +73,7 @@ App (WiSaw):
 - [x] `../WiSaw/src/screens/Secret/__tests__/resetSecret.test.js` (+ mocks) -- rewrite for new semantics
 
 **Acceptance Criteria:**
-- RST-A: WHEN resetSecret is called with valid args whose (uuid, deviceUUIDHash) has a live DeviceAttestations row, THEN the Secrets row's secret is the SHA-256 of newSecret and the mutation returns the updated Secret.
+- RST-A: WHEN resetSecret is called with valid args whose (uuid, deviceUUIDHash) has a live DeviceAttestations row, THEN the Secrets row's secret is the SHA-256 of newSecret and the mutation returns true (the secret itself is never returned).
 - RST-B: WHEN no live attestation row exists, THEN it throws and writes nothing.
 - RST-C: WHEN nickName does not match the row's stored nickName (case-insensitive), THEN it throws.
 - RST-D: WHEN the device forgets its secret and completes the reset form with the autocompleted nick, THEN the device keeps uuid+nick and the app reports success.
@@ -84,6 +84,7 @@ App (WiSaw):
 - Backend: `reset.ts` rewritten (validate → attestation gate → nick match → UPDATE secret hash → return Secret); schema signature `resetSecret(uuid, nickName, deviceUUID, platform, newSecret): Secret!`; `index.ts` getArgs updated; resolvers entry pre-existing. Test helper gained an `UPDATE "Secrets"…RETURNING` stub rule.
 - App: `reducer.resetSecret({uuid, nickName, secret})` mutates and keeps identity; old detach logic exported as `detachIdentity` (no server gate, best-effort revoke); new "Forgot Secret? Reset" `ActionRow` + reused attach-form components; the two forms are mutually exclusive.
 - Review patch (see Triage Log): nickName ceiling aligned to register's 255.
+- User renegotiation (2026-12-10, post-build): return type `Secret!` → `Boolean!` — the new secret stays server-side as a hash only, and the (uuid, deviceUUIDHash) gate is what restricts reset to the attested device. Controller returns true (no plainToClass/Secret model import), schema + reducer gql doc dropped the selection set, client aborts unless the payload is exactly `true`, backend test pins `expect(result).to.equal(true)` + schema pin `: Boolean!`, app test loops null/false/row-object payloads all rejected.
 - Deploy note: the new mutation signature requires the AppSync schema push and both repos to ship together; an old app against the new schema breaks reset (not detach).
 
 ## Plan Change Log
