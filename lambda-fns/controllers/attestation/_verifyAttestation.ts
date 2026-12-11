@@ -58,6 +58,35 @@ function base64url (input: Buffer | string): string {
   return Buffer.from(input).toString('base64url')
 }
 
+// Shared POST-fetch-and-parse-json for both Google calls (OAuth token mint below,
+// decode above-below). A network failure or a non-JSON body (HTML 502/503 page,
+// empty body) is an infrastructure failure — not a proof rejection — so the
+// record controller refunds the device's single-use nonce.
+async function fetchJsonAsInfra (
+  url: string,
+  init: RequestInit,
+  messages: { fetchFailed: string, notJson: string, notOk?: string }
+): Promise<any> {
+  let response: Response
+  try {
+    response = await fetch(url, init)
+  } catch {
+    throw new AttestationInfraError(messages.fetchFailed)
+  }
+  // A non-2xx body is an infrastructure failure whenever the caller supplies
+  // notOk — the record controller refunds the nonce on these. Checked before
+  // the JSON parse, matching the decode call's original order; callers without
+  // notOk check the body's shape themselves (OAuth: no access_token).
+  if (messages.notOk !== undefined && !response.ok) {
+    throw new AttestationInfraError(messages.notOk)
+  }
+  try {
+    return await response.json()
+  } catch {
+    throw new AttestationInfraError(messages.notJson)
+  }
+}
+
 // Hand-rolled RS256 service-account JWT — the same self-signed assertion Google's
 // OAuth2 token endpoint accepts. Avoids pulling a JWT library in for one call site.
 async function mintGoogleAccessToken (serviceAccount: any): Promise<string> {
@@ -76,28 +105,22 @@ async function mintGoogleAccessToken (serviceAccount: any): Promise<string> {
   signer.update(`${header}.${claims}`)
   const signature = signer.sign(serviceAccount.private_key).toString('base64url')
 
-  let response: Response
-  try {
-    response = await fetch(GOOGLE_OAUTH_TOKEN_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-        assertion: `${header}.${claims}.${signature}`
-      })
+  const init: RequestInit = {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: `${header}.${claims}.${signature}`
     })
-  } catch {
-    throw new AttestationInfraError('Google OAuth token request failed')
   }
-  let json: any
-  try {
-    json = await response.json()
-  } catch {
-    // A non-JSON error body (HTML 502/503 page, empty body) is an infrastructure
-    // failure, not a proof rejection — the record controller refunds the nonce.
-    throw new AttestationInfraError('Google OAuth token response was not JSON')
-  }
-  if (!response.ok || typeof json.access_token !== 'string' || json.access_token === '') {
+  const json = await fetchJsonAsInfra(GOOGLE_OAUTH_TOKEN_URL, init, {
+    fetchFailed: 'Google OAuth token request failed',
+    notJson: 'Google OAuth token response was not JSON'
+  })
+  // A non-2xx token body carries no access_token (Google's error bodies never
+  // do), so the shape check below classifies it as the same infrastructure
+  // failure — the caller-visible message is unchanged.
+  if (typeof json.access_token !== 'string' || json.access_token === '') {
     throw new AttestationInfraError('Google OAuth token request failed')
   }
   return json.access_token
@@ -120,65 +143,63 @@ export async function verifyPlayIntegrityToken (
   }
 
   const accessToken = await mintGoogleAccessToken(serviceAccount)
-  let response: Response
-  try {
-    response = await fetch(
-      `https://playintegrity.googleapis.com/v1/${encodeURIComponent(packageName)}:decodeIntegrityToken`,
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${accessToken}`
-        },
-        body: JSON.stringify({ integrityToken: token })
-      }
-    )
-  } catch {
-    throw new AttestationInfraError('Play Integrity decode request failed')
-  }
-  if (!response.ok) {
-    throw new AttestationInfraError('Play Integrity decode failed')
-  }
-
-  let json: any
-  try {
-    json = await response.json()
-  } catch {
-    // A non-JSON error body (HTML 502/503 page, empty body) is an infrastructure
-    // failure, not a proof rejection — the record controller refunds the nonce.
-    throw new AttestationInfraError('Play Integrity decode response was not JSON')
-  }
-  const payload = json.tokenPayloadExternal ?? {}
-  return assertPlayPayload(payload, expectedRequestHash, packageName)
+  const json = await fetchJsonAsInfra(
+    `https://playintegrity.googleapis.com/v1/${encodeURIComponent(packageName)}:decodeIntegrityToken`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${accessToken}`
+      },
+      body: JSON.stringify({ integrityToken: token })
+    },
+    {
+      fetchFailed: 'Play Integrity decode request failed',
+      notJson: 'Play Integrity decode response was not JSON',
+      notOk: 'Play Integrity decode failed'
+    }
+  )
+  return assertPlayPayload(json.tokenPayloadExternal ?? {}, expectedRequestHash, packageName)
 }
 
-export function assertPlayPayload (
-  payload: any,
+// Split from the old monolithic assertPlayPayload (CCN 16) into the three
+// checks it actually performs, each inside the repo's CCN-8 bar. The order of
+// package-binding → challenge echo → freshness → verdicts is pinned by the
+// 'assertPlayPayload verdict checks' suite; check order is behavior (which
+// error a malformed payload surfaces under), so it must not be reshuffled.
+
+// Package/challenge binding: the token must have been minted for this app and
+// for the challenge we issued. Google echoes the request hash back (as
+// `requestHash`, and in some responses as `nonce`); either spelling of the
+// same base64 verifies.
+function assertPlayRequestBinding (
+  requestDetails: any,
   expectedRequestHash: string,
   packageName: string
-): { appRecognitionVerdict: string, deviceRecognitionVerdict: string[] } {
-  const requestDetails = payload.requestDetails ?? {}
-  const appRecognitionVerdict = payload.appIntegrity?.appRecognitionVerdict ?? ''
-  const deviceRecognitionVerdict: string[] =
-    payload.deviceIntegrity?.deviceRecognitionVerdict ?? []
-
+): void {
   if (requestDetails.requestPackageName !== packageName) {
     throw new Error('Play Integrity token was not minted for this app')
   }
-  // Binding check: the token must have been minted for the challenge we issued.
-  // Google echoes the request hash back (as `requestHash`, and in some responses
-  // as `nonce`); either spelling of the same base64 verifies.
   const echoOk =
     base64Equals(requestDetails.requestHash ?? '', expectedRequestHash) ||
     base64Equals(requestDetails.nonce ?? '', expectedRequestHash)
   if (!echoOk) {
     throw new Error('Play Integrity token does not match the challenge')
   }
+}
+
+function assertPlayPayloadFresh (requestDetails: any): void {
   const timestampMs = Number(requestDetails.timestampMillis)
   const skew = Date.now() - timestampMs
   if (!Number.isFinite(timestampMs) || skew > PLAY_TOKEN_MAX_PAST_MS || skew < -PLAY_TOKEN_MAX_FUTURE_MS) {
     throw new Error('Play Integrity token is outside the freshness window')
   }
+}
+
+function assertPlayVerdicts (
+  appRecognitionVerdict: string,
+  deviceRecognitionVerdict: string[]
+): void {
   if (
     appRecognitionVerdict !== 'PLAY_RECOGNIZED' &&
     appRecognitionVerdict !== 'RECOGNIZED'
@@ -191,6 +212,21 @@ export function assertPlayPayload (
   if (!genuineDevice) {
     throw new Error('Play Integrity device verdict failed')
   }
+}
+
+export function assertPlayPayload (
+  payload: any,
+  expectedRequestHash: string,
+  packageName: string
+): { appRecognitionVerdict: string, deviceRecognitionVerdict: string[] } {
+  const requestDetails = payload.requestDetails ?? {}
+  const appRecognitionVerdict = payload.appIntegrity?.appRecognitionVerdict ?? ''
+  const deviceRecognitionVerdict: string[] =
+    payload.deviceIntegrity?.deviceRecognitionVerdict ?? []
+
+  assertPlayRequestBinding(requestDetails, expectedRequestHash, packageName)
+  assertPlayPayloadFresh(requestDetails)
+  assertPlayVerdicts(appRecognitionVerdict, deviceRecognitionVerdict)
 
   return { appRecognitionVerdict, deviceRecognitionVerdict }
 }

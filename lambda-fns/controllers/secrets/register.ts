@@ -1,4 +1,4 @@
-import dayjs, { type Dayjs } from 'dayjs'
+import dayjs from 'dayjs'
 
 import { plainToClass } from "class-transformer"
 
@@ -43,64 +43,99 @@ async function writeJoinGrant (uuid: string, deviceUUID: unknown): Promise<void>
   )
 }
 
-export default async function main(
+// HARD-4/5/6, create branch only: a uuid that already carries DeviceAttestations rows
+// belongs to a device-bound identity — the caller must present a deviceUUID that holds
+// its OWN attestation row under that uuid (the legitimate owner enrolling their own
+// identity at launch, registering credentials afterwards). Anyone else is refused before
+// any Secrets insert, closing the gate-bypass where minted credentials on someone
+// else's attested uuid satisfy the joining gate's case 2. HARD-6 keeps backward
+// compatibility: a uuid with no attestation rows registers exactly as before. The
+// probes are lower-cased to match the gate's D1 case-insensitive contract — note the
+// planted-credential chain via an UNATTESTED uuid stays open by design (HARD-6 froze
+// it) and is recorded as an accepted residual in _bmad-output/deferred-work.md.
+async function assertCreateAllowedOnUuid (uuid: string, deviceUUID: unknown): Promise<void> {
+  const loweredUuid = uuid.toLowerCase()
+  const attested = await psql.query(
+    'SELECT 1 FROM "DeviceAttestations" WHERE LOWER("uuid") = $1 LIMIT 1',
+    [loweredUuid]
+  )
+  if (attested.rows.length === 0) return
+  if (typeof deviceUUID !== 'string') {
+    throw new Error('This uuid is already attested on a device — registration requires that device')
+  }
+  // Best-effort shape check, same posture as writeJoinGrant: a malformed deviceUUID
+  // can never match a stored hash, so it means "not attested here".
+  try {
+    assertValidUuid(deviceUUID, 'deviceUUID')
+  } catch {
+    throw new Error('This uuid is already attested on a device — registration requires that device')
+  }
+  const own = await psql.query(
+    'SELECT 1 FROM "DeviceAttestations" WHERE "deviceUUIDHash" = $1 AND LOWER("uuid") = $2 LIMIT 1',
+    [_hash(deviceUUID), loweredUuid]
+  )
+  if (own.rows.length === 0) {
+    throw new Error('This uuid is already attested on a device — registration requires that device')
+  }
+}
+
+// Create-branch body, extracted from main so each function stays inside the
+// repo's CCN-8 / NLOC-50 bar (was NLOC 57 before the HARD-4 probe landed here).
+async function _createSecretRow (
   uuid: string,
   nickName: string,
   secret: string,
-  deviceUUID?: string | null,
+  deviceUUID: unknown
+): Promise<Secret> {
+  // here validate values before inserting into DB
+  assertValidUuid(uuid, 'uuid')
+  await assertCreateAllowedOnUuid(uuid, deviceUUID)
+
+  const nickNameValid = /^[\u00BF-\u1FFF\u2C00-\uD7FF\w_-]{5,255}$/.test(
+    nickName.toLowerCase()
+  )
+  const secretValid =
+    secret.length >= minNickNameLength && secret.length <= maxNickNameLength
+
+  if (!nickNameValid || !secretValid) {
+    throw new Error('Invalid nickName and or Secret')
+  }
+
+  const createdAt = dayjs().toISOString()
+  const newSecret = (
+    await psql.query(
+      'INSERT INTO "Secrets" ("uuid", "nickName", "secret", "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $4) RETURNING *',
+      [uuid, nickName.toLowerCase(), _hash(secret), createdAt]
+    )
+  ).rows
+
+  return plainToClass(Secret, newSecret[0])
+}
+
+export default async function main (
+  uuid: string,
+  nickName: string,
+  secret: string,
+  deviceUUID?: string | null
 ) {
   await psql.connect()
 
   const existingSecret = (
     await psql.query(
-      `SELECT *
-              FROM "Secrets"
-              WHERE "nickName" = $1
-  `, [nickName.toLowerCase()]
+      'SELECT * FROM "Secrets" WHERE "nickName" = $1',
+      [nickName.toLowerCase()]
     )
   ).rows
 
   // no records with this nickName found -- create new secret record
   if (existingSecret.length === 0) {
-    const createdAt = dayjs().toISOString()
-    const updatedAt = createdAt
-
-    // here validate values before inserting into DB
-    assertValidUuid(uuid, 'uuid')
-
-    // regex for testing nickName
-    const nickNameValid = /^[\u00BF-\u1FFF\u2C00-\uD7FF\w_-]{5,255}$/.test(
-      nickName.toLowerCase(),
-    )
-    const secretValid =
-      secret.length >= minNickNameLength && secret.length <= maxNickNameLength
-
-    if (!nickNameValid || !secretValid) {
-      throw new Error(`Invalid nickName and or Secret`)
+    // BE-1: the connection is released on success AND on every throw path —
+    // including the HARD-4 refusal, which throws before any insert.
+    try {
+      return await _createSecretRow(uuid, nickName, secret, deviceUUID)
+    } finally {
+      await psql.clean()
     }
-
-    const newSecret = (
-      await psql.query(`
-                    INSERT INTO "Secrets"
-                    (
-                        "uuid",
-                        "nickName",
-                        "secret",
-                        "createdAt",
-                        "updatedAt"
-                    ) values (
-                      $1,
-                      $2,   
-                      $3,
-                      $4,
-                      $4
-                    )
-                    returning *
-                    `, [uuid, nickName.toLowerCase(), _hash(secret), createdAt])
-    ).rows
-    await psql.clean()
-
-    return plainToClass(Secret, newSecret[0])
   }
 
   // nickName found, but secret does not match -- throw exception (try different

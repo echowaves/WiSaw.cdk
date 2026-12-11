@@ -18,6 +18,26 @@ interface ChallengeRow {
   expiresAt: string | number
 }
 
+// Best-effort tail helper (Codacy clone finding: the trim, join-grant consume and
+// nonce-refund tails were near-identical). A failure here is logged with the
+// reason — never the proof or key material — and never fails the record: each
+// tail is self-healing (the next record trims again), expiring (grants) or an
+// already-lost nonce (refund).
+async function bestEffort (
+  label: string,
+  run: () => Promise<void>,
+  ctx?: Record<string, unknown>
+): Promise<void> {
+  try {
+    await run()
+  } catch (error) {
+    console.error(label, {
+      ...(ctx ?? {}),
+      reason: error instanceof Error ? error.message : String(error)
+    })
+  }
+}
+
 async function consumeChallenge (
   uuid: string,
   platform: string,
@@ -112,27 +132,13 @@ async function verifyAndRecord (
 
   // The row is already written: a trim failure must not fail the record — surface
   // it in logs and let the next record for this pair trim again (self-healing).
-  try {
-    await trimAttestationRows(uuid, platform)
-  } catch (error) {
-    console.error('Attestation row trim failed', {
-      platform,
-      reason: error instanceof Error ? error.message : String(error)
-    })
-  }
+  await bestEffort('Attestation row trim failed', async () => { await trimAttestationRows(uuid, platform) }, { platform })
 
   // The join grant is single-use: the row now stands on its own (gate case 1 covers
   // every later launch), so the pair's grants are consumed. Idempotent — a device
   // that never joined holds no grants, and a failure here must not fail the record;
   // an unconsumed grant merely expires on its TTL.
-  try {
-    await consumeJoinGrants(uuid, deviceUUIDHash)
-  } catch (error) {
-    console.error('Join grant consume failed', {
-      platform,
-      reason: error instanceof Error ? error.message : String(error)
-    })
-  }
+  await bestEffort('Join grant consume failed', async () => { await consumeJoinGrants(uuid, deviceUUIDHash) }, { platform })
 }
 
 async function consumeJoinGrants (uuid: string, deviceUUIDHash: string): Promise<void> {
@@ -183,16 +189,12 @@ async function record (
     // error) is not the device's fault: refund the consumed nonce so the
     // challenge survives for a retry. Proof rejections keep it consumed.
     if (error instanceof AttestationInfraError) {
-      try {
+      await bestEffort('Attestation nonce refund failed', async () => {
         await psql.query(
-          `UPDATE "AttestationChallenges" SET "consumedAt" = NULL WHERE "nonce" = $1`,
+          'UPDATE "AttestationChallenges" SET "consumedAt" = NULL WHERE "nonce" = $1',
           [nonce]
         )
-      } catch (refundError) {
-        console.error('Attestation nonce refund failed', {
-          reason: refundError instanceof Error ? refundError.message : String(refundError)
-        })
-      }
+      })
     }
     throw new Error('Device attestation could not be verified')
   }

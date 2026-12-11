@@ -140,6 +140,25 @@ export async function assertAttestationJoiningAllowed (
     throw new Error('This identity cannot be joined from another device')
   }
 
+  // HARD-2: an anonymous uuid that already owns photos is a live user, not a fresh
+  // identity — a stranger who only knows the public uuid (every feed returns it)
+  // must not be able to attest it and lock the real owner out via case 4. Same
+  // reject as case 4, before any write: no challenge row is minted and nothing is
+  // recorded. Accepted consequence (user-decided): the anonymous user must
+  // register credentials before attesting again — harmless today, nothing requires
+  // attestation; the assertion epic provides the migration path (and the
+  // plant-then-attest chain via a planted Secrets row stays open as a recorded
+  // residual in _bmad-output/deferred-work.md until uuid ownership is provable).
+  // Case-insensitive like the gate's D1 contract: mixed-case Photos.uuid rows must
+  // not slip the probe.
+  const photos = await psql.query(
+    'SELECT 1 FROM "Photos" WHERE LOWER("uuid") = $1 LIMIT 1',
+    [uuid]
+  )
+  if (photos.rows.length > 0) {
+    throw new Error('This identity cannot be joined from another device')
+  }
+
   // Case 3: nothing anywhere for this uuid — a fresh anonymous identity, allowed.
 }
 
