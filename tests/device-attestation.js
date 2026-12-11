@@ -791,6 +791,28 @@ describe('registerSecret — attested-uuid create gate (HARD-4/5/6)', () => {
     expect(sql.some(({ statement }) => /INSERT INTO "Secrets"/i.test(statement))).to.equal(true)
   })
 
+  it('an attached device attaching a different nick is refused with an actionable message, not a PK violation', async () => {
+    // The uuid already carries an identity (boundSecrets): the create branch must
+    // stop at the guard with a clear message — the raw Postgres PK violation the
+    // INSERT would have produced never reaches the client.
+    const sql = stubPsql({ registered: [], boundSecrets: true })
+    let thrown
+    try { await registerSecret(DEVICE_UUID, 'anothernick', JOIN_SECRET) } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+    expect(thrown.message).to.match(/already carries an identity/)
+    expect(anyWrite(sql)).to.equal(false)
+    // The guard precedes the insert and the attestation probes.
+    expect(sql.some(({ statement }) => /INSERT INTO "Secrets"/i.test(statement))).to.equal(false)
+  })
+
+  it('the bound-uuid guard is a no-op for a fresh (anonymous) uuid', async () => {
+    // boundSecrets unset → the probe answers []: existing create flows are untouched.
+    const sql = stubPsql({ registered: [], uuidAttested: false })
+    const secret = await registerSecret(OTHER_UUID, NEW_NICK, JOIN_SECRET)
+    expect(secret.nickName).to.equal(NEW_NICK)
+    expect(sql.some(({ statement }) => /SELECT 1 FROM "Secrets" WHERE "uuid" = \$1/i.test(statement))).to.equal(true)
+  })
+
   it('HARD-6: an unattested uuid registers exactly as before, with or without a deviceUUID', async () => {
     // Backward compatibility: no attestation rows anywhere — the create branch
     // never probes past the first (empty) probe.

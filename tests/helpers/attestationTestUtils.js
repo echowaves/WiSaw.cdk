@@ -67,6 +67,11 @@ const stubRules = (opts) => [
   // precede the gate-case-4 probe below — that one matches every
   // DeviceAttestations SELECT and would shadow this rule.
   [/SELECT 1 FROM "DeviceAttestations" WHERE LOWER\("uuid"\)/i, () => rows(opts.uuidAttested)],
+  // registerSecret's attached-device guard: does this uuid ALREADY carry an
+  // identity? Distinct fixture (opts.boundSecrets) — the generic nick/uuid
+  // lookup below must not answer it. Precedes the generic rule, whose
+  // FROM "Secrets" pattern would otherwise shadow it.
+  [/SELECT 1 FROM "Secrets" WHERE "uuid" = \$1/i, () => rows(opts.boundSecrets)],
   // Joining gate, case 2: the identity is registered (Secrets row for the uuid).
   // Also answers registerSecret's nickName lookup with the same fixture.
   [/FROM "Secrets"/i, () => opts.registered ?? []],

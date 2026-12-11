@@ -79,6 +79,21 @@ async function assertCreateAllowedOnUuid (uuid: string, deviceUUID: unknown): Pr
   }
 }
 
+// The uuid is the Secrets primary key: a device that is STILL ATTACHED carries its
+// identity under this uuid, so attaching a DIFFERENT nick without detaching first
+// would die on a raw PK violation. Catch it here with an actionable message —
+// detach first is the only supported way to switch nicks on a device. An anonymous
+// (attested but never registered) uuid has no Secrets row and passes untouched.
+async function assertUuidNotAlreadyBound (uuid: string): Promise<void> {
+  const bound = await psql.query(
+    'SELECT 1 FROM "Secrets" WHERE "uuid" = $1 LIMIT 1',
+    [uuid]
+  )
+  if (bound.rows.length > 0) {
+    throw new Error('This device already carries an identity — detach it before attaching another nickname')
+  }
+}
+
 // Create-branch body, extracted from main so each function stays inside the
 // repo's CCN-8 / NLOC-50 bar (was NLOC 57 before the HARD-4 probe landed here).
 async function _createSecretRow (
@@ -89,6 +104,7 @@ async function _createSecretRow (
 ): Promise<Secret> {
   // here validate values before inserting into DB
   assertValidUuid(uuid, 'uuid')
+  await assertUuidNotAlreadyBound(uuid)
   await assertCreateAllowedOnUuid(uuid, deviceUUID)
 
   const nickNameValid = /^[\u00BF-\u1FFF\u2C00-\uD7FF\w_-]{5,255}$/.test(
