@@ -309,7 +309,7 @@ const mutationHandlers: Record<string, HandlerDefinition> = {
   },
   resetSecret: {
     resolver: resetSecret,
-    getArgs: (args) => [args.uuid, args.deviceUUID, args.platform]
+    getArgs: (args) => [args.uuid, args.nickName, args.deviceUUID, args.platform, args.newSecret]
   },
   createFriendship: {
     resolver: createFriendship,

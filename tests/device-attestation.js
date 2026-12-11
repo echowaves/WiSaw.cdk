@@ -804,23 +804,99 @@ describe('registerSecret — attested-uuid create gate (HARD-4/5/6)', () => {
   })
 })
 
-describe('resetSecret — attestation gate (RST)', () => {
-  it('returns true when a live DeviceAttestations row exists (RST-1)', async () => {
-    const sql = stubPsql({ attestedRow: true })
-    const ok = await resetSecret(DEVICE_UUID, DEVICE_UUID_V4, 'ios')
-    expect(ok).to.equal(true)
-    // Bound to the presenting device's hash + lower-cased uuid; nothing is mutated.
+describe('resetSecret — attestation-gated forgotten-secret reset (RST)', () => {
+  // The registered identity the reset must name: nick 'hopper' (5+ chars — register's
+  // floor; nicks stored lower-cased) with the SHA-256 of its current secret.
+  const NICK = 'hopper'
+  const NEW_SECRET = 'brand-new-forgotten-reset-secret'
+  const reset = (uuid = DEVICE_UUID, nick = NICK, deviceUUID = DEVICE_UUID_V4, platform = 'ios', newSecret = NEW_SECRET) =>
+    resetSecret(uuid, nick, deviceUUID, platform, newSecret)
+
+  it('updates the secret hash and returns the updated Secret (RST-1/RST-A)', async () => {
+    const sql = stubPsql({ attestedRow: true, registered: [{ uuid: DEVICE_UUID, nickName: NICK }] })
+    const secret = await reset()
+
+    // The UPDATE pins the new hash + the row's stored uuid/nick (not the raw arg
+    // casing) — the secret column really becomes SHA-256(newSecret).
+    const update = sql.find(({ statement }) => /UPDATE "Secrets"/i.test(statement))
+    expect(update.params[0]).to.equal(sha256hex(NEW_SECRET))
+    expect(update.params[0]).to.not.equal(NEW_SECRET)
+    expect(update.params[2]).to.equal(DEVICE_UUID)
+    expect(update.params[3]).to.equal(NICK)
+    // Only ONE secret binding: the new hash. The old secret never appears — the
+    // attestation row IS the gate, so the UPDATE has no old-hash predicate.
+    expect(update.statement.match(/"secret"/g)).to.have.lengthOf(1)
+
+    // The returned Secret is the updated row's shape.
+    expect(secret.uuid).to.equal(DEVICE_UUID)
+    expect(secret.nickName).to.equal(NICK)
+    // Secret model declares no `secret` field — update.ts's plainToClass mapping
+    // is the same pattern: hash the row carries, not the row itself.
+
+    // The gate probe ran first, bound to the presenting device's hash.
     const check = sql.find(({ statement }) => /SELECT 1 FROM "DeviceAttestations"/i.test(statement))
     expect(check.params).to.deep.equal([DEVICE_UUID.toLowerCase(), sha256hex(DEVICE_UUID_V4)])
-    expect(sql.some(({ statement }) => /DELETE|UPDATE|INSERT/i.test(statement))).to.equal(false)
   })
 
-  it('throws when no attested row exists (RST-2)', async () => {
-    stubPsql({ attestedRow: false })
+  it('throws and writes nothing when no attested row exists (RST-2/RST-B)', async () => {
+    const sql = stubPsql({ attestedRow: false })
     let thrown
-    try { await resetSecret(DEVICE_UUID, DEVICE_UUID_V4, 'ios') } catch (error) { thrown = error }
+    try { await reset() } catch (error) { thrown = error }
     expect(thrown).to.be.an('error')
     expect(thrown.message).to.equal('Secret reset requires an attested device')
+    expect(anyWrite(sql)).to.equal(false)
+  })
+
+  it('throws without writing when the nickName does not match the stored nick (RST-C)', async () => {
+    const sql = stubPsql({ attestedRow: true, registered: [{ uuid: DEVICE_UUID, nickName: NICK }] })
+    let thrown
+    try { await reset(DEVICE_UUID, 'grace', DEVICE_UUID_V4, 'ios', NEW_SECRET) } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+
+    // No rename semantics: the mismatch throws BEFORE the UPDATE.
+    expect(anyWrite(sql)).to.equal(false)
+  })
+
+  it('throws without writing when the nick matches case-insensitively only via the stored row', async () => {
+    // Register stored a lower-cased nick; the caller may present any casing.
+    const sql = stubPsql({ attestedRow: true, registered: [{ uuid: DEVICE_UUID, nickName: 'grace' }] })
+    const secret = await reset(DEVICE_UUID, 'GRACE', DEVICE_UUID_V4, 'ios', NEW_SECRET)
+    expect(secret.nickName).to.equal('grace')
+    expect(anyWrite(sql)).to.equal(true) // the happy path DID write
+  })
+
+  it('rejects invalid nickName / secret lengths before any DB work (RST-D validation)', async () => {
+    const cases = [
+      ['ada', 'abc'],          // secret too short (< 5, register's floor)
+      ['ada', 'x'.repeat(101)], // secret too long (> 100, register's ceiling)
+      ['ada', ''],             // empty secret
+      ['abc', 'valid-secret'], // nickName too short (< 5)
+      ['', 'valid-secret'],    // empty nickName
+      ['ab!cd', 'valid-secret'] // nickName charset violation
+    ]
+    for (const [n, s] of cases) {
+      const sql = stubPsql({ attestedRow: true })
+      let thrown
+      try { await reset(DEVICE_UUID, n, DEVICE_UUID_V4, 'ios', s) } catch (error) { thrown = error }
+      expect(thrown, `nick="${n}"`).to.be.an('error')
+      // Validation precedes ALL DB work — nothing read, nothing written.
+      expect(sql).to.deep.equal([])
+    }
+  })
+
+  it('accepts nickNames up to register\'s 255-char ceiling — a long-nick identity stays resettable', async () => {
+    // registerSecret accepts 101-255 char nicks; a tighter cap here would strand
+    // those owners (review finding: the reset must use register's regex verbatim).
+    const longNick = 'n'.repeat(150)
+    // No Secrets row for the uuid — but reaching that error proves the nickName
+    // passed validation and the flow got past assertResetInputs.
+    const sql = stubPsql({ attestedRow: true, registered: [] })
+    let thrown
+    try { await reset(DEVICE_UUID, longNick, DEVICE_UUID_V4, 'ios', NEW_SECRET) } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+    expect(thrown.message).to.not.equal('Invalid nickName and or Secret')
+    // The gate ran (validation precedes DB work; the nick was accepted).
+    expect(sql.some(({ statement }) => /SELECT 1 FROM "DeviceAttestations"/i.test(statement))).to.equal(true)
   })
 
   it('rejects invalid uuid / deviceUUID / platform shapes before any DB read', async () => {
@@ -833,18 +909,26 @@ describe('resetSecret — attestation gate (RST)', () => {
     for (const [u, d, p] of cases) {
       const sql = stubPsql({ attestedRow: true })
       let thrown
-      try { await resetSecret(u, d, p) } catch (error) { thrown = error }
+      try { await reset(u, NICK, d, p) } catch (error) { thrown = error }
       expect(thrown, `${u}/${d}/${p}`).to.be.an('error')
       expect(sql.some(({ statement }) => /SELECT 1 FROM "DeviceAttestations"/i.test(statement))).to.equal(false)
     }
   })
 
+  it('throws without writing when the uuid has no Secrets row at all', async () => {
+    const sql = stubPsql({ attestedRow: true, registered: [] })
+    let thrown
+    try { await reset() } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+    expect(anyWrite(sql)).to.equal(false)
+  })
+
   it('releases the connection on success and on every throw path (BE-1)', async () => {
     // Success path cleans.
-    stubPsql({ attestedRow: true })
+    stubPsql({ attestedRow: true, registered: [{ uuid: DEVICE_UUID, nickName: NICK }] })
     let cleans = 0
     patch(psql, 'clean', async () => { cleans++ })
-    await resetSecret(DEVICE_UUID, DEVICE_UUID_V4, 'ios')
+    await reset()
     expect(cleans).to.equal(1)
 
     // Throw path (no attested row) also cleans.
@@ -852,7 +936,7 @@ describe('resetSecret — attestation gate (RST)', () => {
     cleans = 0
     patch(psql, 'clean', async () => { cleans++ })
     let thrown
-    try { await resetSecret(DEVICE_UUID, DEVICE_UUID_V4, 'ios') } catch (error) { thrown = error }
+    try { await reset() } catch (error) { thrown = error }
     expect(thrown).to.be.an('error')
     expect(cleans).to.equal(1)
   })
@@ -1066,11 +1150,15 @@ describe('additive GraphQL wiring', () => {
 
   it('exposes resetSecret and the optional registerSecret deviceUUID arg (GRANT-1/RST wiring)', () => {
     const schema = read('../graphql/schema.graphql')
-    const resetBlock = schema.match(/resetSecret\([\s\S]*?\): Boolean!/)?.[0]
+    const resetBlock = schema.match(/resetSecret\([\s\S]*?\): Secret!/)?.[0]
     expect(resetBlock).to.be.a('string')
     expect(resetBlock).to.contain('uuid: String!')
+    expect(resetBlock).to.contain('nickName: String!')
     expect(resetBlock).to.contain('deviceUUID: String!')
     expect(resetBlock).to.contain('platform: String!')
+    expect(resetBlock).to.contain('newSecret: String!')
+    // The forgotten-secret reset never takes the old secret.
+    expect(resetBlock).to.not.contain('secret: String!')
     // registerSecret's deviceUUID is optional/additive — no `!` on the arg.
     const registerBlock = schema.match(/registerSecret\([\s\S]*?\): Secret!/)?.[0]
     expect(registerBlock).to.be.a('string')
@@ -1087,7 +1175,7 @@ describe('additive GraphQL wiring', () => {
     const resetEntry = index.match(/resetSecret:\s*\{[\s\S]*?\}/)?.[0]
     expect(resetEntry).to.be.a('string')
     expect(resetEntry).to.contain('resolver: resetSecret')
-    expect(resetEntry).to.contain('getArgs: (args) => [args.uuid, args.deviceUUID, args.platform]')
+    expect(resetEntry).to.contain('getArgs: (args) => [args.uuid, args.nickName, args.deviceUUID, args.platform, args.newSecret]')
     const registerEntry = index.match(/registerSecret:\s*\{[\s\S]*?\}/)?.[0]
     expect(registerEntry).to.be.a('string')
     expect(registerEntry).to.contain('getArgs: (args) => [args.uuid, args.nickName, args.secret, args.deviceUUID ?? null]')

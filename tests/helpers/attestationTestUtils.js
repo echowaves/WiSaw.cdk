@@ -74,6 +74,10 @@ const stubRules = (opts) => [
   // the controller's plainToClass has something to map.
   [/INSERT INTO "Secrets"/i,
     (ctx) => [{ uuid: ctx.params[0], nickName: ctx.params[1], secret: ctx.params[2], createdAt: ctx.params[3], updatedAt: ctx.params[3] }]],
+  // resetSecret's forgotten-secret UPDATE: echoes the stored row's uuid/nick with
+  // the new hash, so the returned Secret is the updated row (RST happy path).
+  [/UPDATE "Secrets"[\s\S]*RETURNING/i,
+    (ctx) => [{ uuid: ctx.params[2], nickName: ctx.params[3], secret: ctx.params[0], updatedAt: ctx.params[1] }]],
   // Join-grant write (registerSecret join branch) and consume (recordDeviceAttestation).
   [/INSERT INTO "DeviceJoinGrants"/i, () => []],
   [/DELETE FROM "DeviceJoinGrants"/i, () => (opts.joinGrantDeleteError ? failure('grant delete boom') : [])],

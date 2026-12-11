@@ -433,16 +433,20 @@ type Mutation {
     newSecret: String!
   ): Secret!
 
-  # Attestation-gated secret RESET: succeeds only when the caller's deviceUUID has a
-  # live DeviceAttestations row for that uuid — the server confirms the device is
-  # properly attested and already carries this identity, then the client performs the
-  # local identity abandon (and calls revokeDeviceAttestation for its own row). This
-  # mutation drops nothing server-side: it is a gate + confirmation, returning true.
+  # Attestation-gated forgotten-secret RESET: the OLD secret is neither required nor
+  # accepted — a live DeviceAttestations row for (uuid, deviceUUIDHash) IS the
+  # authorization. The server must see the device as attested for this uuid, the
+  # nickName must match the row's registered nick (case-insensitively — no rename
+  # semantics), then the Secrets row's secret is replaced with the hash of newSecret
+  # and the updated Secret is returned. The attestation row survives by design:
+  # the identity (uuid + nick) persists across a reset.
   resetSecret(
     uuid: String!
+    nickName: String!
     deviceUUID: String!
     platform: String!
-  ): Boolean!
+    newSecret: String!
+  ): Secret!
 
 # freindship management 
   createFriendship(
