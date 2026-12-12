@@ -80,6 +80,7 @@ import notifyPhotoUploadComplete from './controllers/photos/_notifyPhotoUploadCo
 import getAttestationChallenge from './controllers/attestation/getChallenge'
 import recordDeviceAttestation from './controllers/attestation/recordDeviceAttestation'
 import revokeDeviceAttestation from './controllers/attestation/revokeDeviceAttestation'
+import { assertMutationAttested, isMutationGated } from './controllers/attestation/_gate'
 
 // import AbuseReport from './models/abuseReport'
 // import Photo from './models/photo'
@@ -326,7 +327,7 @@ const mutationHandlers: Record<string, HandlerDefinition> = {
   },
   deleteFriendship: {
     resolver: deleteFriendship,
-    getArgs: (args) => [args.friendshipUuid]
+    getArgs: (args) => [args.friendshipUuid, args.uuid]
   },
   createWave: {
     resolver: createWave,
@@ -409,6 +410,16 @@ exports.main = async (event: AppSyncEvent) => {
   if (handler === undefined) return null
 
   return await traceWrap('handler', async () => {
+    // Per-mutation attestation gate (epic-attestation-gate): every gated mutation is
+    // verified against the device's live attestation record BEFORE the resolver runs.
+    // One enforcement point — resolver signatures, arguments, and payloads are
+    // untouched (INV-5). deviceUUID rides in event.arguments, not through getArgs.
+    if (
+      mutationHandlers[event.info.fieldName] !== undefined &&
+      isMutationGated(event.info.fieldName)
+    ) {
+      await assertMutationAttested(event.arguments?.uuid, event.arguments?.deviceUUID)
+    }
     return await handler.resolver(...handler.getArgs(event.arguments))
   }, { fieldName: event.info.fieldName })
 }

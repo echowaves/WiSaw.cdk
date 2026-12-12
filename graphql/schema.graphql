@@ -374,14 +374,30 @@ type Query {
 # ...                    mutations
 # ... ******************************************************
 type Mutation {
+  # Per-mutation attestation gate (epic-attestation-gate, design record spike 1 Option B,
+  # accepted 2026-12-12): every state-changing mutation below except six takes an optional
+  # `deviceUUID: String` — the device's SecureStore-held identifier. The resolver dispatcher
+  # verifies a live DeviceAttestations row binding (uuid, hash(deviceUUID)) BEFORE the
+  # resolver runs; no matching row → the GraphQL error "Device attestation required"
+  # (distinct from ordinary failures — INV-3). The argument is optional at schema level so
+  # the additive-change rule holds and old clients survive until the app ships proof
+  # attachment; absence is a proofless request and is rejected (hard-fail, no log-only
+  # phase — user decision 2026-12-11).
+  # Exempt (user decisions 2026-12-12, recorded in the backend plan's Change Log):
+  #   revokeDeviceAttestation (escape hatch), getAttestationChallenge +
+  #   recordDeviceAttestation (bootstrap circularity), _notifyPhotoUploadComplete
+  #   (server-internal, no uuid argument), registerSecret + verifyIdentity
+  #   (identity-acquisition paths; credentials are their barrier until the row exists).
   createContactForm(
     uuid: String!
     description: String!
+    deviceUUID: String
   ): ContactForm!
 
   createAbuseReport(
     photoId: String!
     uuid: String!
+    deviceUUID: String
   ): AbuseReport!
 
   createPhoto(
@@ -390,30 +406,36 @@ type Mutation {
     lat: Float!
     lon: Float!
     video: Boolean
+    deviceUUID: String
     ): Photo!
 
   watchPhoto(
       photoId: String!
       uuid: String!
+      deviceUUID: String
     ): Int!
   unwatchPhoto(
       photoId: String!
       uuid: String!
+      deviceUUID: String
     ): Int!
 
   deletePhoto(
       photoId: String!
       uuid: String!
+      deviceUUID: String
     ): String!
 
   createComment(
       photoId: String!
       uuid: String!
       description: String!
+      deviceUUID: String
     ): Comment!
   deleteComment(
       commentId: ID!
       uuid: String!
+      deviceUUID: String
     ): String! # returns "OK"
 
   registerSecret(
@@ -431,6 +453,7 @@ type Mutation {
     nickName: String!
     secret: String!    
     newSecret: String!
+    deviceUUID: String
   ): Secret!
 
   # Attestation-gated forgotten-secret RESET: the OLD secret is neither required nor
@@ -466,18 +489,23 @@ type Mutation {
 # freindship management 
   createFriendship(
       uuid: String!
+      deviceUUID: String
   ): Friendship!
   acceptFriendshipRequest(
     friendshipUuid: String!
     uuid: String! # self
+    deviceUUID: String
   ): Friendship!
   deleteFriendship(
     friendshipUuid: String!
+    deviceUUID: String
+    uuid: String! # acting identity — bug fix 2026-12-12: every mutation takes uuid
    ): String! # returns "OK"
 
   deleteWave(
     waveUuid: String!
     uuid: String!
+    deviceUUID: String
    ): Boolean!
 
   createWave(
@@ -490,6 +518,7 @@ type Mutation {
     groupingLevel: GroupingLevel
     splashDate: AWSDateTime
     freezeDate: AWSDateTime
+    deviceUUID: String
    ): Wave!
 
   updateWave(
@@ -505,23 +534,27 @@ type Mutation {
     splashDate: AWSDateTime
     freezeDate: AWSDateTime
     freezeMode: WaveFreezeMode
+    deviceUUID: String
    ): Wave!
 
   removePhotoFromWave(
     waveUuid: String!
     photoId: String!
     uuid: String!
+    deviceUUID: String
    ): Boolean!
 
   autoGroupPhotosIntoWaves(
     uuid: String!
     groupingLevel: GroupingLevel!
+    deviceUUID: String
    ): AutoGroupResult!
 
   addPhotoToWave(
     waveUuid: String!
     photoId: String!
     uuid: String!
+    deviceUUID: String
     ): Boolean!
 
   mergeWaves(
@@ -530,6 +563,7 @@ type Mutation {
     uuid: String!
     name: String
     description: String
+    deviceUUID: String
    ): Wave!
 
   createWaveInvite(
@@ -537,48 +571,58 @@ type Mutation {
     uuid: String!
     expiresAt: AWSDateTime
     maxUses: Int
+    deviceUUID: String
   ): WaveInvite!
   revokeWaveInvite(
     inviteToken: String!
     uuid: String!
+    deviceUUID: String
   ): Boolean!
   joinWaveByInvite(
     inviteToken: String!
     uuid: String!
+    deviceUUID: String
   ): Wave!
   joinOpenWave(
     waveUuid: String!
     uuid: String!
+    deviceUUID: String
   ): Wave!
   assignFacilitator(
     waveUuid: String!
     targetUuid: String!
     uuid: String!
+    deviceUUID: String
   ): Boolean!
   removeFacilitator(
     waveUuid: String!
     targetUuid: String!
     uuid: String!
+    deviceUUID: String
   ): Boolean!
   removeUserFromWave(
     waveUuid: String!
     targetUuid: String!
     uuid: String!
+    deviceUUID: String
   ): Boolean!
   reportWavePhoto(
     waveUuid: String!
     photoId: String!
     uuid: String!
+    deviceUUID: String
   ): AbuseReport!
   dismissWaveReport(
     reportId: ID!
     uuid: String!
+    deviceUUID: String
   ): Boolean!
   banUserFromWave(
     waveUuid: String!
     targetUuid: String!
     uuid: String!
     reason: String
+    deviceUUID: String
   ): Boolean!
 
   # Launch device attestation (Apple App Attest / Google Play Integrity).
