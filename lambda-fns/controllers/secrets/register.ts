@@ -25,12 +25,13 @@ uuid       nickName       secret            outcome
 
 */
 
-// Writes a join grant for a device joining OR creating an identity: a short-lived single-use
-// vouch that lets that device's silent null-credential launch attestation pass gate case 2
-// until its first successful record. A malformed or absent deviceUUID never fails the
+// Writes a join grant for a device joining OR creating an identity (exported: secrets/verify.ts
+// reuses this exact vouch for the pre-attestation-identity migration path): a short-lived
+// single-use vouch that lets that device's silent null-credential launch attestation pass gate
+// case 2 until its first successful record. A malformed or absent deviceUUID never fails the
 // registration — the grant is simply skipped (the device must then present the
 // registered credentials when it attests).
-async function writeJoinGrant (uuid: string, deviceUUID: unknown): Promise<void> {
+export async function writeJoinGrant (uuid: string, deviceUUID: unknown): Promise<void> {
   if (typeof deviceUUID !== 'string') return
   try {
     assertValidUuid(deviceUUID, 'deviceUUID')

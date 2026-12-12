@@ -41,6 +41,7 @@ const recordDeviceAttestation = require('../lambda-fns/controllers/attestation/r
 const revokeDeviceAttestation = require('../lambda-fns/controllers/attestation/revokeDeviceAttestation.ts').default
 const registerSecret = require('../lambda-fns/controllers/secrets/register.ts').default
 const resetSecret = require('../lambda-fns/controllers/secrets/reset.ts').default
+const verifyIdentity = require('../lambda-fns/controllers/secrets/verify.ts').default
 const psql = require('../lambda-fns/psql.ts').default
 const attest = require('../lambda-fns/controllers/attestation/_attestation.ts')
 const { assertPlayPayload } = require('../lambda-fns/controllers/attestation/_verifyAttestation.ts')
@@ -1034,6 +1035,126 @@ describe('resetSecret — attestation-gated forgotten-secret reset (RST)', () =>
     try { await reset() } catch (error) { thrown = error }
     expect(thrown).to.be.an('error')
     expect(cleans).to.equal(1)
+  })
+})
+
+describe('verifyIdentity — pre-attestation identity migration (VID)', () => {
+  // Identities registered before launch attestation existed (incident
+  // 2026-12-11) can never pass gate case 2 with null credentials: no
+  // DeviceAttestations row can exist for them and no grant was ever issued.
+  // verifyIdentity is the credential-bearing repair path: the device proves it
+  // carries the identity, the server vouches it with a join grant.
+  const SECRET = 'correct-horse' // REGISTERED_IDENTITY.secret is sha256 of this
+  const read = (rel) => fs.readFileSync(path.resolve(__dirname, rel), 'utf8')
+
+  it('VID-1: vouches the presenting device with exactly one grant after credentials match', async () => {
+    const sql = stubPsql({ registered: [REGISTERED_IDENTITY] })
+    const result = await verifyIdentity(DEVICE_UUID, 'ada', SECRET, DEVICE_UUID_V4)
+    expect(result).to.equal(true)
+
+    const grants = sql.filter(({ statement }) => /INSERT INTO "DeviceJoinGrants"/i.test(statement))
+    expect(grants).to.have.lengthOf(1)
+    // Same binds the gate's live-grant lookup consumes (uuid lower-cased, device
+    // hash, now + TTL) — GRANT-2/9e8520d pin the register branches' writes the same way.
+    expect(grants[0].params[0]).to.equal(DEVICE_UUID.toLowerCase())
+    expect(grants[0].params[1]).to.equal(sha256hex(DEVICE_UUID_V4))
+    expect(Number(grants[0].params[2]) - Date.now()).to.be.closeTo(attest.DEVICE_JOIN_GRANT_TTL_MS, 5000)
+
+    // The mutation changes nothing else: no secret rotation, no attestation row.
+    expect(sql.some(({ statement }) => /UPDATE "Secrets"/i.test(statement))).to.equal(false)
+    expect(wroteRecord(sql)).to.equal(false)
+
+    // Replay: the vouched device's null-credential launch attestation now passes
+    // gate case 2 through the grant the mutation just wrote.
+    const sql2 = stubPsql({ registered: [REGISTERED_IDENTITY], joinGrant: true })
+    const nonce = await getAttestationChallenge(DEVICE_UUID, 'ios', DEVICE_UUID_V4)
+    expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
+    const lookup = sql2.find(({ statement }) => /SELECT 1 FROM "DeviceJoinGrants"/i.test(statement))
+    expect(lookup.params.slice(0, 2)).to.deep.equal(grants[0].params.slice(0, 2))
+  })
+
+  it('VID-2: rejects a wrong secret with the gate oracle error and writes nothing', async () => {
+    const sql = stubPsql({ registered: [REGISTERED_IDENTITY] })
+    let thrown
+    try { await verifyIdentity(DEVICE_UUID, 'ada', 'wrong-secret', DEVICE_UUID_V4) } catch (error) { thrown = error }
+    expect(thrown).to.be.an('error')
+    expect(thrown.message).to.match(/try different combination of nickName\/secret/)
+    expect(anyWrite(sql)).to.equal(false)
+  })
+
+  it('VID-3: rejects a nickName that does not match the row even with the right secret', async () => {
+    const sql = stubPsql({ registered: [REGISTERED_IDENTITY] })
+    let thrown
+    try { await verifyIdentity(DEVICE_UUID, 'grace', SECRET, DEVICE_UUID_V4) } catch (error) { thrown = error }
+    // credentialsMatch compares nick AND secret — one oracle surface with gate case 2.
+    expect(thrown.message).to.match(/try different combination of nickName\/secret/)
+    expect(anyWrite(sql)).to.equal(false)
+  })
+
+  it('VID-4: rejects an unknown uuid and writes nothing', async () => {
+    const sql = stubPsql({ registered: [] })
+    let thrown
+    try { await verifyIdentity(OTHER_UUID, 'ada', SECRET, DEVICE_UUID_V4) } catch (error) { thrown = error }
+    expect(thrown.message).to.match(/No secret found for this uuid/)
+    expect(anyWrite(sql)).to.equal(false)
+  })
+
+  it('VID-5: rejects malformed uuid/deviceUUID before any DB work', async () => {
+    const sql = stubPsql({ registered: [REGISTERED_IDENTITY] })
+    let thrownUuid
+    try { await verifyIdentity('not-a-uuid', 'ada', SECRET, DEVICE_UUID_V4) } catch (error) { thrownUuid = error }
+    expect(thrownUuid).to.be.an('error')
+    let thrownDevice
+    try { await verifyIdentity(DEVICE_UUID, 'ada', SECRET, 'not-a-uuid') } catch (error) { thrownDevice = error }
+    expect(thrownDevice).to.be.an('error')
+    // Shape checks run before connect — not a single statement was issued.
+    expect(sql).to.have.lengthOf(0)
+  })
+
+  it('VID-6: accepts a mixed-case uuid and vouches under the lower-cased form', async () => {
+    const sql = stubPsql({ registered: [REGISTERED_IDENTITY] })
+    const result = await verifyIdentity(DEVICE_UUID.toUpperCase(), 'ada', SECRET, DEVICE_UUID_V4)
+    expect(result).to.equal(true)
+    const grant = sql.find(({ statement }) => /INSERT INTO "DeviceJoinGrants"/i.test(statement))
+    expect(grant.params[0]).to.equal(DEVICE_UUID.toLowerCase())
+    // The Secrets lookup passes the lower-cased uuid to the $1::uuid probe.
+    const probe = sql.find(({ statement }) => /FROM "Secrets" WHERE "uuid" = \$1::uuid/i.test(statement))
+    expect(probe.params).to.deep.equal([DEVICE_UUID.toLowerCase()])
+  })
+
+  it('VID-7: releases the connection on every path (BE-1)', async () => {
+    stubPsql({ registered: [REGISTERED_IDENTITY] })
+    let cleans = 0
+    patch(psql, 'clean', async () => { cleans++ })
+    await verifyIdentity(DEVICE_UUID, 'ada', SECRET, DEVICE_UUID_V4)
+    expect(cleans).to.equal(1)
+
+    stubPsql({ registered: [] })
+    patch(psql, 'clean', async () => { cleans++ })
+    try { await verifyIdentity(OTHER_UUID, 'ada', SECRET, DEVICE_UUID_V4) } catch { /* rejection path */ }
+    expect(cleans).to.equal(2)
+  })
+
+  it('VID-8: wires the mutation through schema, dispatcher, and CDK resolvers', () => {
+    const schema = read('../graphql/schema.graphql')
+    const verifyBlock = schema.match(/verifyIdentity\([\s\S]*?\): Boolean!/)?.[0]
+    expect(verifyBlock).to.be.a('string')
+    expect(verifyBlock).to.contain('uuid: String!')
+    expect(verifyBlock).to.contain('nickName: String!')
+    expect(verifyBlock).to.contain('secret: String!')
+    expect(verifyBlock).to.contain('deviceUUID: String!')
+
+    // The CDK resolver mapping is the step the checklist calls most-missed —
+    // without it AppSync answers null and the lambda is never invoked.
+    const resolvers = read('../lib/resources/resolvers.ts')
+    expect(resolvers).to.contain("{ typeName: 'Mutation', fieldName: 'verifyIdentity' }")
+
+    const index = read('../lambda-fns/index.ts')
+    expect(index).to.contain("from './controllers/secrets/verify'")
+    const entry = index.match(/verifyIdentity:\s*\{[\s\S]*?\}/)?.[0]
+    expect(entry).to.be.a('string')
+    expect(entry).to.contain('resolver: verifyIdentity')
+    expect(entry).to.contain('getArgs: (args) => [args.uuid, args.nickName, args.secret, args.deviceUUID]')
   })
 })
 

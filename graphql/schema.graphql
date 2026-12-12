@@ -451,6 +451,18 @@ type Mutation {
     newSecret: String!
   ): Boolean!
 
+  # Migration path for identities registered before launch attestation existed
+  # (incident-2026-12-11): gate case 2 otherwise rejects their null-credential
+  # launch attestation forever. The device proves it carries the identity by
+  # presenting the registered nickName+secret; the server vouches the presenting
+  # device with a short-lived join grant. No secret data is returned or modified.
+  verifyIdentity(
+    uuid: String!
+    nickName: String!
+    secret: String!
+    deviceUUID: String!
+  ): Boolean!
+
 # freindship management 
   createFriendship(
       uuid: String!

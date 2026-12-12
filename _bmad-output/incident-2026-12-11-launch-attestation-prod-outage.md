@@ -97,6 +97,33 @@ stays unreadable; they can create a new identity. Recorded as an accepted residu
   rejected unless `APP_ATTEST_ALLOW_DEVELOPMENT` is on — final verification must use a
   distributed build.
 
+## Resolution path — `verifyIdentity` mutation (Option B, chosen 2026-12-11)
+
+User decision: backend-driven migration (not an app-side reuse of `registerSecret`'s join
+branch, not deferral). Implemented on `feat/device-bound-capture`:
+
+- **New mutation `verifyIdentity(uuid: String!, nickName: String!, secret: String!, deviceUUID: String!): Boolean!`**
+  — `lambda-fns/controllers/secrets/verify.ts`. Looks the `Secrets` row up by uuid
+  (`$1::uuid`, native-column contract), runs the shared `assertCredentialsMatch` oracle
+  (same error surface as gate case 2 / register's join branch), then vouches the presenting
+  device via the **exported** `writeJoinGrant` from `register.ts` (same TTL/binding as both
+  register branches). Nothing is rotated, returned, or written beyond the grant. Chosen over
+  extending `updateSecret` because rotation must not be a side effect of re-attestation.
+- Four-file wiring per `.github/instructions/graphql-operations.instructions.md`:
+  `graphql/schema.graphql`, `lambda-fns/index.ts` (import + dispatcher entry),
+  `lib/resources/resolvers.ts` (CDK resolver mapping), controller.
+- Tests: `tests/device-attestation.js` describe `verifyIdentity — pre-attestation identity
+  migration (VID)` — VID-1 grant write + null-credential gate replay, VID-2/3 wrong-secret
+  and wrong-nick rejects (no writes), VID-4 unknown uuid, VID-5 malformed args before any DB
+  work, VID-6 mixed-case uuid, VID-7 BE-1 connection hygiene on both paths, VID-8 the
+  four-file wiring pin. Suite: 95 passing.
+
+**Remaining (app repo, not here):** the UI action that calls `verifyIdentity` with the
+user-typed nick+secret for attached identities, and the product decision on when to surface
+it (nothing trusts attestation rows yet). Until then the interim recovery for a stranded
+device stays detach-and-re-attach. **Deploy note:** the mutation is inert until `cdk deploy`
+ships the schema + resolver mapping + lambda.
+
 ## Process note
 
 Both failures shipped green: the resolver tests stub `psql` (no SQL was ever executed against a
