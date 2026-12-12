@@ -1,0 +1,91 @@
+# Incident record — launch attestation 100% broken in prod (2026-12-11)
+
+Date: 2026-12-11. Branch: `feat/device-bound-capture` (both repos).
+Paired app-side record: `../WiSaw/_bmad-output/initiative-feed-targeting-from-lists/` (attestation plans there).
+
+## Symptom
+
+After the first production release containing launch attestation (TestFlight build 7.6.5/751,
+backend deployed from this branch), the prod database held **zero rows** in
+`AttestationChallenges`, `DeviceAttestations`, and `DeviceJoinGrants` — no attestation attempt
+ever completed, for any device. The app-side flow is silent by design (fail → log → retry next
+launch), so nothing was user-visible.
+
+## Diagnosis path
+
+1. Zero `AttestationChallenges` rows proved the failure was client-side-or-earlier (the
+   challenge INSERT never ran), not a verification rejection.
+2. A real-device dev build attached to Metro surfaced the first server error verbatim:
+   `Device attestation deferred to next launch: function lower(uuid) does not exist`.
+3. After the first fix deployed, the same log line surfaced the second failure:
+   `Device attestation deferred to next launch: try different combination of nickName/secret`
+   — the joining gate's case-2 rejection for identities **stranded by the outage** (see below).
+
+## Root cause 1 — `LOWER(uuid)` on native uuid columns (fix: `5d38e35`)
+
+The joining gate (`assertAttestationJoiningAllowed`, run by `getAttestationChallenge` on every
+launch) probed `LOWER("uuid") = $1` against `Secrets.uuid` and `Photos.uuid`. Both are native
+Postgres `uuid` columns (`Sequelize.UUID` in their create-table migrations), and Postgres has no
+`lower(uuid)` overload — every challenge request threw before the INSERT. The same pattern also
+sat in the resetSecret lookup. `DeviceAttestations.uuid` is TEXT by design and was unaffected.
+
+Fix: `WHERE "<col>" = $1::uuid` on the three native-uuid probes. Native uuid values are stored
+canonically and `$1::uuid` parses any input casing, so the D1 case-insensitive contract is
+preserved (and `Photos.uuid`'s index becomes usable). The tests mocked `psql` and never saw the
+SQL, which is why the suite stayed green through the outage.
+
+## Root cause 2 — create branch never vouched its creator (fix: `9e8520d`)
+
+`writeJoinGrant` ran only in `registerSecret`'s join branch. The design assumes the owner
+attests **before** registering (gate case 1 then covers all silent re-attestations). An identity
+created **without** a pre-existing `DeviceAttestations` row — i.e. registered during the outage
+window, or on a device that cleared its SecureStore — therefore never satisfied gate case 2
+(null-credential launch attestation, no credentials to match, no grant): the owner was locked
+out of attestation and of attestation-gated `resetSecret` permanently.
+
+Fix: the create branch now calls `writeJoinGrant(uuid, deviceUUID)` after the successful Secrets
+insert (same best-effort posture: absent/malformed deviceUUID skips the grant, never fails the
+registration). Case 1 takes over from the creator's first successful record.
+
+## Stranded identities (consequence of the outage window)
+
+Identities registered **during** the outage have a `Secrets` row but no attestation row and no
+grant. Every launch attestation for them is rejected at case 2 until the device re-presents
+credentials. **Server-side data repair is impossible**: the device's `deviceUUID` was never
+persisted server-side for these identities (it appears only in attest requests, which left no
+rows, and in unstored `registerSecret` args), so there is no source to backfill grants from.
+Adding a credential-less re-vouch mutation would be an identity-hijack vector (the uuid is public
+in every feed; a deviceUUID is free to mint), so none was added.
+
+**Recovery (no code change, current app + fixed backend):**
+
+1. Detach the identity in the app — mints a fresh uuid; launch attestation then passes as an
+   unregistered device and writes a `DeviceAttestations` row.
+2. Re-attach with the **same nick + secret** — `registerSecret` takes the join branch
+   (credentials match), writes a grant for the presenting device, and returns the original
+   identity's uuid; the next attestation passes case 2 via the grant, then case 1 via its own row.
+   Photos and content bound to the original uuid are preserved.
+
+An owner who has **forgotten** the secret of a stranded identity is stuck by design
+(`resetSecret` is attestation-gated and there is no attestation row to gate on): the old identity
+stays unreadable; they can create a new identity. Recorded as an accepted residual, matching the
+`9e8520d` commit note.
+
+## Verification
+
+- `npx mocha --exit --require @babel/register tests/device-attestation.js` — 87 passing at
+  `9e8520d`, including the new create-branch grant pins (write side + replayed gate passage) and
+  the malformed-deviceUUID no-grant pin.
+- Prod confirmation checklist after the fixes deploy: launch a TestFlight build → a row appears in
+  `AttestationChallenges` (consumed) and `DeviceAttestations` (environment `production`); a dev
+  build against prod will attest in the **development** App Attest environment and is correctly
+  rejected unless `APP_ATTEST_ALLOW_DEVELOPMENT` is on — final verification must use a
+  distributed build.
+
+## Process note
+
+Both failures shipped green: the resolver tests stub `psql` (no SQL was ever executed against a
+real database in CI — there is none), and the join-gate design assumption ("owner attests before
+registering") was never exercised in the outage-window ordering. The regression pins added with
+the fixes assert emitted SQL text and replay the gate; a database-backed integration pass over the
+attestation controllers remains future work.
