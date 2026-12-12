@@ -381,6 +381,70 @@ describe('cross-repo Play Integrity wire contract', () => {
   })
 })
 
+describe('joining gate — legacy nick-only exception (LEG)', () => {
+  // User-stated contract 2026-12-11 (plan-attestation-nick-carrying.md): existing
+  // devices attest with uuid + deviceUUID + stored nickName and NEVER the secret;
+  // the gate accepts a nick-only presentation (no secret at all) for LEGACY rows
+  // only — identities registered before the migration deploy. Post-cutoff rows
+  // keep the full-credentials-or-grant rule.
+  const LEGACY_ROW = { ...REGISTERED_IDENTITY, createdAt: new Date('2026-11-30T00:00:00Z') }
+  const POST_CUTOFF_ROW = { ...REGISTERED_IDENTITY, createdAt: new Date('2026-12-13T00:00:00Z') }
+
+  it('LEG-1: a legacy row accepts a nick-only presentation — the migration heal path', async () => {
+    const sql = stubPsql({ registered: [LEGACY_ROW] })
+    const nonce = await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4, 'ada')
+    expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
+    // The exception short-circuits before the grant lookup is ever consulted.
+    expect(sql.some(({ statement }) => /SELECT 1 FROM "DeviceJoinGrants"/i.test(statement))).to.equal(false)
+    expect(sql.some(({ statement }) => /INSERT INTO "AttestationChallenges"/i.test(statement))).to.equal(true)
+  })
+
+  it('LEG-2: nick casing normalizes — a mixed-case nick matches the stored lower-cased nick', async () => {
+    const sql = stubPsql({ registered: [LEGACY_ROW] })
+    const nonce = await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4, 'Ada')
+    expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
+  })
+
+  it('LEG-3: a wrong nick with no secret is rejected like any other credential failure', async () => {
+    const sql = stubPsql({ registered: [LEGACY_ROW] })
+    let thrown
+    try { await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4, 'grace') } catch (error) { thrown = error }
+    expect(thrown.message).to.match(/try different combination of nickName\/secret/)
+    expect(anyWrite(sql)).to.equal(false)
+  })
+
+  it('LEG-4: a present-but-wrong secret never takes the exception (oracle surface unchanged)', async () => {
+    const sql = stubPsql({ registered: [LEGACY_ROW] })
+    let thrown
+    try { await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4, 'ada', 'wrong-secret') } catch (error) { thrown = error }
+    expect(thrown.message).to.match(/try different combination of nickName\/secret/)
+    expect(anyWrite(sql)).to.equal(false)
+  })
+
+  it('LEG-5: post-cutoff rows still require full credentials or a grant — nick-only rejects', async () => {
+    const sql = stubPsql({ registered: [POST_CUTOFF_ROW] })
+    let thrown
+    try { await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4, 'ada') } catch (error) { thrown = error }
+    expect(thrown.message).to.match(/try different combination of nickName\/secret/)
+    expect(anyWrite(sql)).to.equal(false)
+    // And the same row still passes with full credentials (the normal path).
+    const sql2 = stubPsql({ registered: [POST_CUTOFF_ROW] })
+    const nonce = await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4, 'Ada', 'correct-horse')
+    expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
+  })
+
+  it('LEG-6: the nick-only presentation flows through recordDeviceAttestation end to end', async () => {
+    const verifyModule = require('../lambda-fns/controllers/attestation/_verifyAttestation.ts')
+    patch(verifyModule, 'verifyAppleAttestation', async () => ({ environment: 'production', publicKey: 'stub-pem' }))
+    const PROOF = crypto.randomBytes(400).toString('base64')
+    const sql = stubPsql({ registered: [LEGACY_ROW] })
+    const ok = await recordDeviceAttestation(DEVICE_UUID, 'ios', NONCE, PROOF, KEY_ID, OTHER_DEVICE_UUID_V4, 'ada', null)
+    expect(ok).to.equal(true)
+    expect(wroteRecord(sql)).to.equal(true)
+    expect(sql.some(({ statement }) => /SELECT 1 FROM "DeviceJoinGrants"/i.test(statement))).to.equal(false)
+  })
+})
+
 describe('recordDeviceAttestation — challenge lifecycle', () => {
   const PROOF = crypto.randomBytes(400).toString('base64')
   const verifyModule = require('../lambda-fns/controllers/attestation/_verifyAttestation.ts')

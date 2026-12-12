@@ -76,6 +76,38 @@ export function assertCredentialsMatch (
   }
 }
 
+// Legacy-identity cutoff for the gate's nick-only exception (user-stated contract,
+// 2026-12-11; plan-attestation-nick-carrying.md in the app repo): identities registered
+// BEFORE the verifyIdentity migration deploy are "legacy" — their devices hold the nick
+// but never the secret, and no grant or attestation row can predate the feature (the
+// lower(uuid) outage killed every attempt). Only those rows accept a nick-only
+// presentation; every identity registered from the cutoff on must present full
+// credentials or a grant — the create/join branches vouch the registrant, so the
+// exception is unnecessary for them and would only widen the plant-then-attest surface
+// (WaveMember exposes uuid+nickName to wave co-members). Remove the constant and
+// legacyNickOnlyPass once the legacy population is migrated.
+export const LEGACY_IDENTITY_CUTOFF_MS = Date.parse('2026-12-12T00:00:00Z')
+
+function isLegacyIdentityRow (row: { createdAt?: unknown }): boolean {
+  const ts = row.createdAt instanceof Date ? row.createdAt.getTime() : Date.parse(String(row.createdAt))
+  return Number.isFinite(ts) && ts < LEGACY_IDENTITY_CUTOFF_MS
+}
+
+function presentedSecretIsAbsent (secret: unknown): boolean {
+  return typeof secret !== 'string' || secret === ''
+}
+
+function nickMatchesStored (row: StoredIdentityRow, nickName: unknown): boolean {
+  return typeof nickName === 'string' && row.nickName === nickName.toLowerCase()
+}
+
+// The nick-only exception (contract above): a legacy row + NO secret presented at all +
+// a matching nick passes. A present-but-wrong secret never takes the exception — the
+// credential oracle surface stays identical to assertCredentialsMatch's.
+function legacyNickOnlyPass (row: StoredIdentityRow & { createdAt?: unknown }, nickName: unknown, secret: unknown): boolean {
+  return isLegacyIdentityRow(row) && presentedSecretIsAbsent(secret) && nickMatchesStored(row, nickName)
+}
+
 // The vouch written by registerSecret when a device joins an existing identity: while a
 // live grant exists for (uuid, deviceUUIDHash), gate case 2 lets this device attest with
 // null credentials. Consulted only after credentialsMatch fails, so the credential
@@ -118,7 +150,7 @@ export async function assertAttestationJoiningAllowed (
   // Native uuid values are stored canonically lower-case and the cast parses any input
   // casing, so this is fully case-insensitive — same semantics as LOWER(), index-friendly.
   const registered = await psql.query(
-    `SELECT "nickName", "secret" FROM "Secrets" WHERE "uuid" = $1::uuid LIMIT 1`,
+    `SELECT "nickName", "secret", "createdAt" FROM "Secrets" WHERE "uuid" = $1::uuid LIMIT 1`,
     [uuid]
   )
   if (registered.rows.length > 0) {
@@ -126,6 +158,10 @@ export async function assertAttestationJoiningAllowed (
       assertCredentialsMatch(registered.rows[0], nickName, secret)
       return
     } catch {
+      // Legacy nick-only exception (contract above): an existing device from the
+      // pre-attestation era presents its stored nick with no secret and holds no row
+      // or grant — this is the migration path that lets its launch attestation heal.
+      if (legacyNickOnlyPass(registered.rows[0], nickName, secret)) return
       // Join-grant path: a device that joined this identity at registerSecret time
       // carries a live single-use grant that vouches for it until its first successful
       // record. Without one, the credential error stands unchanged.

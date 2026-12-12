@@ -130,6 +130,13 @@ stays detach-and-re-attach.
 
 ## Contract confirmation (user-stated rule, 2026-12-11)
 
+> **REVISED same day** (plan-attestation-nick-carrying.md in the app repo): the client now
+> carries the STORED nick on launch attestation (the device holds the nick; only the secret
+> is never persisted), and gate case 2 gained the **legacy nick-only exception**: a row
+> created before `LEGACY_IDENTITY_CUTOFF_MS` accepts a matching-nick presentation with NO
+> secret at all — the migration heal path for the stranded population. Post-cutoff rows
+> keep full-credentials-or-grant. A present-but-wrong secret never takes the exception.
+
 Restated by the user and verified against `assertAttestationJoiningAllowed`:
 an existing device attests with only what it holds (uuid + deviceUUID — case 1);
 attestation for the same uuid from a DIFFERENT deviceUUID always expects nick
