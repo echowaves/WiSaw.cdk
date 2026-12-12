@@ -420,6 +420,11 @@ type Mutation {
     uuid: String!
     nickName: String!
     secret: String!    
+    # Optional/additive: when this registration JOINS an existing identity, the server
+    # writes a short-lived single-use join grant for this deviceUUID so the joining
+    # device's silent null-credential launch attestation can pass the joining gate.
+    # A malformed or absent value never fails the registration — the grant is skipped.
+    deviceUUID: String
   ): Secret!
   updateSecret(
     uuid: String!
@@ -427,6 +432,36 @@ type Mutation {
     secret: String!    
     newSecret: String!
   ): Secret!
+
+  # Attestation-gated forgotten-secret RESET: the OLD secret is neither required nor
+  # accepted — a live DeviceAttestations row for (uuid, deviceUUIDHash) IS the
+  # authorization, so a secret can only be reset from a device carrying this
+  # identity's attestation (the device on which it was established or later joined).
+  # The server must see the device as attested for this uuid, the nickName must match
+  # the registered nick (case-insensitively — no rename semantics), then the Secrets
+  # row's secret is replaced with SHA-256(newSecret) and true is returned. The new
+  # secret exists ONLY as the server-side hash — it is never returned or persisted
+  # by the server. The attestation row survives by design: the identity
+  # (uuid + nick) persists across a reset.
+  resetSecret(
+    uuid: String!
+    nickName: String!
+    deviceUUID: String!
+    platform: String!
+    newSecret: String!
+  ): Boolean!
+
+  # Migration path for identities registered before launch attestation existed
+  # (incident-2026-12-11): gate case 2 otherwise rejects their null-credential
+  # launch attestation forever. The device proves it carries the identity by
+  # presenting the registered nickName+secret; the server vouches the presenting
+  # device with a short-lived join grant. No secret data is returned or modified.
+  verifyIdentity(
+    uuid: String!
+    nickName: String!
+    secret: String!
+    deviceUUID: String!
+  ): Boolean!
 
 # freindship management 
   createFriendship(
@@ -544,6 +579,49 @@ type Mutation {
     targetUuid: String!
     uuid: String!
     reason: String
+  ): Boolean!
+
+  # Launch device attestation (Apple App Attest / Google Play Integrity).
+  # Additive only: nothing else on this API requires attestation yet.
+  # deviceUUID is the client-minted (uuidv4) per-device identifier — it never changes
+  # on that device and is the only thing bound to the native proof; the server
+  # validates its UUID format and stores its hash only. nickName/secret are supplied
+  # only when THIS device is joining an identity another device already registered
+  # (the restore path); a fresh anonymous device sends neither.
+  getAttestationChallenge(
+    uuid: String!
+    platform: String!
+    deviceUUID: String!
+    nickName: String
+    secret: String
+  ): String!
+
+  # Verification failure is a GraphQL error, never a false payload: clients
+  # should treat "returned true" as the only success signal and retry-by-relaunch
+  # on any error. (Boolean! is kept for the mutation-result shape shared with the
+  # other Boolean mutations.) The joining gate re-checks at record time: if an
+  # identity was registered between challenge and record, nickName/secret must be
+  # presented here as well.
+  recordDeviceAttestation(
+    uuid: String!
+    platform: String!
+    nonce: String!
+    attestation: String!
+    keyId: String
+    deviceUUID: String!
+    nickName: String
+    secret: String
+  ): Boolean!
+
+  # Per-device revocation: deletes only the presenting device's row — a caller
+  # must know that device's deviceUUID, so a stranger holding a public uuid
+  # cannot revoke (or DoS) another device's attestation. Called when a device
+  # abandons its identity (register with a different uuid, reset). Idempotent —
+  # true even with no matching row.
+  revokeDeviceAttestation(
+    uuid: String!
+    platform: String!
+    deviceUUID: String!
   ): Boolean!
 
   # Mutation triggers subscription - called by Lambda to notify clients

@@ -1,0 +1,29 @@
+sequenceDiagram
+    autonumber
+    participant App as App — deviceAttestation.js (client half, new)
+    participant Ch as getChallenge Lambda
+    participant Rec as recordDeviceAttestation Lambda
+    participant DB as Postgres
+
+    Note over App: launch → attestOnce; skips if the local record already matches uuid+platform
+    App->>App: reads uuid, platform, deviceIdString from SecureStore; attaches stored nick+secret only when both are present
+    App->>Ch: calls getAttestationChallenge(uuid, platform, deviceIdString, [nick+secret])
+    Ch->>Ch: bounds the deviceIdString shape (FMT-1) and hashes it — SHA-256 hex
+    Ch->>DB: runs the joining gate — reads DeviceAttestations then Secrets (new, four cases)
+    DB-->>Ch: answers own-row / registered / fresh-uuid / attested-unregistered
+    alt gate rejects — join without credentials, or joining an anonymous identity
+        Ch-->>App: throws; no nonce is minted, nothing is consumed
+    else gate allows
+        Ch->>DB: mints a single-use nonce and stores the challenge row bound to the presenting hash (BIND-1, new)
+        DB-->>Ch: challenge stored with TTL
+        Ch-->>App: returns the nonce
+    end
+    App->>App: produces the native proof — iOS DCAppAttestService attestation + keyId, or Android Play Integrity JWT
+    App->>Rec: calls recordDeviceAttestation(uuid, platform, nonce, proof, [keyId], deviceIdString, [nick+secret])
+    Rec->>DB: fetches the challenge row by nonce; rejects unless the presenting hash matches (BIND-1 consume check) and it is unexpired
+    Rec->>DB: re-runs the joining gate after consumption (GATE-5, new) — rejection here consumes the nonce like a rejected proof
+    Rec->>Rec: verifies the native proof (App Attest / Play Integrity)
+    Rec->>DB: upserts DeviceAttestations keyed on deviceIdStringHash — uuid and platform updated in place (ROT-1; the key changed from uuid+platform)
+    Rec->>DB: trims rows for (uuid, platform) beyond N=3, oldest first (CAP-1, new)
+    Rec->>DB: deletes the challenge row — consumed; refunded only when verification fails on infrastructure
+    Rec-->>App: true — the app saves its local record; the next launch skips re-attesting

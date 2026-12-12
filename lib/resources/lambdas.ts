@@ -10,8 +10,13 @@ import { Construct } from 'constructs'
 import * as path from 'path'
 import { deployEnv } from '../utilities/config'
 import { writeEdgeBucketConfig } from '../utilities/edgeMediaBucket'
+import { attestationEnvWarnings } from '../utilities/attestationEnv'
 
 export function createLambdas (scope: Construct, config: any, api?: any): any {
+  // Surface missing attestation env at synth time — the client hides runtime
+  // failures by design, so an empty key would otherwise go unnoticed forever.
+  attestationEnvWarnings(config).forEach((warning) => console.warn(warning))
+
   const sharpLayerArn =
     'arn:aws:lambda:us-east-1:963958500685:layer:sharp-layer:2'
 
@@ -26,7 +31,8 @@ export function createLambdas (scope: Construct, config: any, api?: any): any {
     scope,
     `${deployEnv()}-WiSaw-GraphQlMapFunction-cdk`,
     {
-      runtime: lambda.Runtime.NODEJS_22_X,
+      // node-app-attest@2.2.0 requires node >= 24 (engines field).
+      runtime: lambda.Runtime.NODEJS_24_X,
       // handler: "index.handler",
       entry: path.join(__dirname, '../../lambda-fns/index.ts'),
       handler: 'main',

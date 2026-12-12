@@ -26,6 +26,29 @@
 - Constraint names: `pk_`, `fk_`, or `uq_` prefix + `<TableName>_<description>`
 - Foreign key columns: `<entity>Uuid` (e.g., `photoUuid`, `chatUuid`)
 
+## Documented exceptions
+Deliberate departures already accepted in this repo — do NOT "correct" these back to the defaults above
+without re-reading the ticket that recorded them:
+- `DeviceAttestations` (migration `20261206120001-create-device-attestations.js`): `uuid` is TEXT, not
+  `Sequelize.UUID`, because the device uuid is an opaque client-generated id that earns no trust. The
+  natural key is `deviceUUIDHash` (SHA-256 hex of the client-minted per-device deviceUUID —
+  `uq_DeviceAttestations_deviceUUIDHash`) — there is no surrogate UUID PK; uuid and platform are
+  stored attributes updated on re-attestation, with a non-unique `idx_DeviceAttestations_uuid_platform`
+  index serving the record-time cap query. `attestedAt` is `Sequelize.BIGINT` epoch milliseconds, not
+  `DATE`, so record age compares as plain integers.
+- `DeviceJoinGrants` (migration `20261210120000-create-device-join-grants.js`): no surrogate UUID PK and
+  `uuid` is TEXT — the same reasoning as `DeviceAttestations`. The binding is `(uuid, deviceUUIDHash)`
+  (`deviceUUIDHash` = SHA-256 hex of the client-minted per-device deviceUUID) with a NON-unique
+  `idx_DeviceJoinGrants_uuid_deviceUUIDHash` index: re-registers may stack grants and the joining gate
+  reads any live one. `expiresAt` is `Sequelize.BIGINT` epoch milliseconds so the grant TTL compares as
+  plain integers; `createdAt`/`updatedAt` follow the `DATE` convention. Single-use —
+  `recordDeviceAttestation` deletes a pair's grants after a successful record.
+- `AttestationChallenges` (migration `20261206120002-create-attestation-challenges.js`): the PK is the
+  single-use `nonce` (TEXT — a 43-char base64url string), not a UUID. `uuid` is TEXT for the same reason
+  as above. `createdAt`/`expiresAt`/`consumedAt` are `Sequelize.BIGINT` epoch milliseconds so the nonce
+  TTL compares as plain integers. No `updatedAt`: a row is inserted once, then either consumed or pruned.
+- Table names DO follow the convention (PascalCase plural). Keep new columns camelCase quoted.
+
 ## Primary keys
 - New tables MUST use UUID: `{ type: Sequelize.UUID, defaultValue: Sequelize.UUIDV4, primaryKey: true }`
 - Do NOT change existing integer PKs unless that is the migration's explicit purpose

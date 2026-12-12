@@ -74,7 +74,12 @@ import createFriendship from './controllers/friendships/createFriendship'
 import deleteFriendship from './controllers/friendships/delete'
 
 import updateSecret from './controllers/secrets/update'
+import resetSecret from './controllers/secrets/reset'
+import verifyIdentity from './controllers/secrets/verify'
 import notifyPhotoUploadComplete from './controllers/photos/_notifyPhotoUploadComplete'
+import getAttestationChallenge from './controllers/attestation/getChallenge'
+import recordDeviceAttestation from './controllers/attestation/recordDeviceAttestation'
+import revokeDeviceAttestation from './controllers/attestation/revokeDeviceAttestation'
 
 // import AbuseReport from './models/abuseReport'
 // import Photo from './models/photo'
@@ -108,6 +113,11 @@ interface AppSyncEvent {
     newSecret: string
     friendshipUuid: string
     invitedByUuid: string
+    platform: string
+    nonce: string
+    attestation: string
+    keyId?: string | null
+    deviceUUID: string
     waveUuid: string
     name: string
     radius: number
@@ -258,6 +268,18 @@ const mutationHandlers: Record<string, HandlerDefinition> = {
     resolver: createPhoto,
     getArgs: (args) => [args.photoId, args.uuid, args.lat, args.lon, args.video, args.width, args.height]
   },
+  getAttestationChallenge: {
+    resolver: getAttestationChallenge,
+    getArgs: (args) => [args.uuid, args.platform, args.deviceUUID, args.nickName ?? null, args.secret ?? null]
+  },
+  recordDeviceAttestation: {
+    resolver: recordDeviceAttestation,
+    getArgs: (args) => [args.uuid, args.platform, args.nonce, args.attestation, args.keyId ?? null, args.deviceUUID, args.nickName ?? null, args.secret ?? null]
+  },
+  revokeDeviceAttestation: {
+    resolver: revokeDeviceAttestation,
+    getArgs: (args) => [args.uuid, args.platform, args.deviceUUID]
+  },
   watchPhoto: {
     resolver: watchPhoto,
     getArgs: (args) => [args.photoId, args.uuid]
@@ -280,11 +302,19 @@ const mutationHandlers: Record<string, HandlerDefinition> = {
   },
   registerSecret: {
     resolver: registerSecret,
-    getArgs: (args) => [args.uuid, args.nickName, args.secret]
+    getArgs: (args) => [args.uuid, args.nickName, args.secret, args.deviceUUID ?? null]
   },
   updateSecret: {
     resolver: updateSecret,
     getArgs: (args) => [args.uuid, args.nickName, args.secret, args.newSecret]
+  },
+  resetSecret: {
+    resolver: resetSecret,
+    getArgs: (args) => [args.uuid, args.nickName, args.deviceUUID, args.platform, args.newSecret]
+  },
+  verifyIdentity: {
+    resolver: verifyIdentity,
+    getArgs: (args) => [args.uuid, args.nickName, args.secret, args.deviceUUID]
   },
   createFriendship: {
     resolver: createFriendship,
