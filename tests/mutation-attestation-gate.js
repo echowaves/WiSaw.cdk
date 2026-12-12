@@ -24,7 +24,6 @@ const { describe, it, beforeEach, afterEach } = require('mocha')
 const { createPatchRecorder } = require('./helpers/controllerTestUtils')
 const {
   DEVICE_UUID_V4,
-  OTHER_DEVICE_UUID_V4,
   sha256hex,
   createSqlRecorder,
   installStubbedQuery,
@@ -151,6 +150,17 @@ describe('mutation attestation gate — guard unit', () => {
     expect(cleans).to.equal(1)
   })
 
+  it('pairs connect and clean on the accept path too (BE-1 covers both paths)', async () => {
+    let connects = 0
+    let cleans = 0
+    patch(psql, 'connect', async () => { connects += 1 })
+    patch(psql, 'clean', async () => { cleans += 1 })
+    patch(psql, 'query', async () => ({ rows: [{ '?column?': 1 }] }))
+    await gate.assertMutationAttested(ACTING_UUID, DEVICE_UUID_V4)
+    expect(connects).to.equal(1)
+    expect(cleans).to.equal(1)
+  })
+
   it('exposes the exemption set exactly as decided (INV-2 + 2026-12-12 renegotiations)', () => {
     expect([...gate.UNGATED_MUTATIONS].sort()).to.deep.equal([...EXEMPT].sort())
     expect(gate.isMutationGated('createPhoto')).to.equal(true)
@@ -171,6 +181,11 @@ describe('mutation attestation gate — dispatcher wiring', () => {
     expect(gateAt).to.be.above(-1)
     expect(resolverAt).to.be.above(gateAt)
     expect(main).to.contain('isMutationGated(event.info.fieldName)')
+    // Exact call text, not just substrings: a dropped `await` would leave a floating
+    // promise — resolvers run unwaited and proofless mutations apply with the suite
+    // green — and dropping the mutation-only condition would gate every Query.
+    expect(main).to.contain('await assertMutationAttested(event.arguments?.uuid, event.arguments?.deviceUUID)')
+    expect(main).to.contain('mutationHandlers[event.info.fieldName] !== undefined')
     // The guard reads the proof from event.arguments — resolver getArgs stay untouched.
     expect(main).to.contain('event.arguments?.uuid')
     expect(main).to.contain('event.arguments?.deviceUUID')
@@ -186,7 +201,10 @@ describe('mutation attestation gate — dispatcher wiring', () => {
 
     let gated = 0
     for (const name of headers) {
-      const block = mutationType.match(new RegExp(`^  ${name}\\(([\\s\\S]*?)^  \\)`, 'm'))?.[0] ?? ''
+      // The closer anchor accepts ANY indent: 14 of the 30 gated mutations close their
+      // argument list at 3-4 spaces, and a two-space-only anchor made blocks bleed into
+      // neighboring mutations — a dropped deviceUUID then passed on a neighbor's line.
+      const block = mutationType.match(new RegExp(`^  ${name}\\(([\\s\\S]*?)^\\s+\\)`, 'm'))?.[0] ?? ''
       if (EXEMPT.includes(name)) {
         // Exempt mutations need no deviceUUID argument (they must work without one).
         continue
@@ -197,9 +215,24 @@ describe('mutation attestation gate — dispatcher wiring', () => {
     expect(gated, 'gated count pin').to.equal(30)
   })
 
+  it('pins the dispatcher handler set against the schema Mutation set (no silent drift)', () => {
+    const index = read('../lambda-fns/index.ts')
+    const section = index.match(/const mutationHandlers[\s\S]*?\n\}/)?.[0]
+    expect(section).to.be.a('string')
+    const handlerNames = [...section.matchAll(/^  (\w+): \{/gm)].map((m) => m[1])
+
+    const schema = read('../graphql/schema.graphql')
+    const mutationType = schema.match(/type Mutation \{([\s\S]*?)\n\}/)?.[0]
+    const schemaNames = [...mutationType.matchAll(/^  (\w+)\(/gm)].map((m) => m[1])
+
+    // A schema mutation absent from mutationHandlers would never be gated at runtime
+    // despite the split pin; an extra handler would be gated without a schema contract.
+    expect(handlerNames.sort()).to.deep.equal([...schemaNames].sort())
+  })
+
   it('fixes the deleteFriendship bug: uuid argument added and forwarded (2026-12-12)', () => {
     const schema = read('../graphql/schema.graphql')
-    const block = schema.match(/deleteFriendship\(([\s\S]*?)\n  \)/)?.[0]
+    const block = schema.match(/deleteFriendship\(([\s\S]*?)\n\s+\)/)?.[0]
     expect(block).to.be.a('string')
     expect(block).to.contain('uuid: String!')
     expect(block).to.contain('friendshipUuid: String!')

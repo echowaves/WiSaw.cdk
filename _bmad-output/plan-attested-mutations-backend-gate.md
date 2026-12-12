@@ -79,7 +79,7 @@ error of INV-3). The guard is one shared helper, not per-controller copies.
 - `lambda-fns/index.ts` — `mutationHandlers` gains a per-entry `gated: boolean` flag; `exports.main`
   runs the guard for gated handlers before `handler.resolver(...)`. `AppSyncEvent.arguments` gains
   optional `deviceUUID` (already declared as required for attestation ops — keep, gate reads it).
-- `graphql/schema.graphql` — `deviceUUID: String` added to the 31 gated mutations (additive, optional
+- `graphql/schema.graphql` — `deviceUUID: String` added to the 30 gated mutations (additive, optional
   at schema level; absence is a proofless request the guard rejects per E01-REQ-04).
 - `lib/resources/resolvers.ts` — untouched (no new resolver entries; arguments are additive).
 - `tests/mutation-attestation-gate.js` (new) — guard unit cases + dispatcher integration + wiring pins
@@ -125,7 +125,7 @@ error of INV-3). The guard is one shared helper, not per-controller copies.
   stashed — pre-existing, not introduced — rationale: Done-when
 
 **Acceptance Criteria:**
-- E01-REQ-01: WHEN any of the 31 gated mutations arrives without a matching live row, THEN the
+- E01-REQ-01: WHEN any of the 30 gated mutations arrives without a matching live row, THEN the
   backend rejects before the resolver runs and records no write.
 - E01-REQ-02: WHEN the presented `deviceUUID` hashes to a row bound to a different `uuid`, THEN the
   gate rejects (the row check binds both).
@@ -151,6 +151,7 @@ error of INV-3). The guard is one shared helper, not per-controller copies.
   existing psql-stub rule for that probe (`opts.attestedRow`) answers it — the new suite reuses the
   rule instead of adding one. `deleteFriendship`'s membership-ownership gap (any caller knowing a
   friendshipUuid could delete it, pre-existing) is recorded as a follow-up, not fixed here.
+- 2026-12-12 (review patch F7): the guard's `clean()` closes the client, so each gated resolver reconnects — one extra connection cycle per gated mutation (scale-negligible at this app's volume; `ensureConnected` makes the resolver-side connect cheap). The suite now asserts connect/clean pairing on BOTH the accept and reject paths.
 - 2026-12-12 (verification): full-suite baseline re-confirmed at 6 known failures; the `tsc` error
   at `recordDeviceAttestation.ts:109` is baseline (reproduced via `git stash`), left as-is per
   policy (no unrelated fixes).
@@ -175,9 +176,39 @@ error of INV-3). The guard is one shared helper, not per-controller copies.
 
 ## Review Triage Log
 
+- Pass 1 (2026-12-12, bmad-code-review: blind-hunter + edge-case-hunter + verification-gap + intent-alignment). Verdicts: 0 high / 2 medium / 5 low / 8 false (one low rejected for fix-complexity).
+  - **medium / patch** — schema 30/36 split pin blind on 3/4-space closers (block bleed would let a dropped `deviceUUID` ship green). Fixed: `^\s+\)` anchor in the split-pin loop and the deleteFriendship regex; mutation-tested (dropped createPhoto `deviceUUID` now fails the suite).
+  - **medium / patch** — dispatcher enforcement pinned only by loose substrings (dropped `await` or the mutation-only condition would pass green). Fixed: exact call-text pins + a handler-set-vs-schema-set pin; mutation-tested (dropped `await` now fails the suite).
+  - **low / patch** — stale "31 gated" wording (Code Map, AC), wrong tsc expectation, missing deferred-work home for the deleteFriendship ownership follow-up, unused test import, three missing trailing newlines, unnoted/unasserted accept-path connect cycle. All fixed; suite grew 12 -> 14 cases.
+  - Rejected with evidence: uuid-required breaking change (old clients already fail the gate in the same window), missing liveness predicate (revoke is a hard DELETE), legacy-uuid lockout (deviceUUID always passed assertValidUuid at record), silent rejections (traceWrap + CloudWatch), E01-REQ-03 unmapped (owned by spike 1.1), fragile getArgs regex (no nested braces in entries), premature `built` status (convention), gate-then-resolver TOCTOU (negligible window, complex fix).
+
 ## Verification
 
 **Commands:**
 - `npx mocha --exit --require @babel/register tests/mutation-attestation-gate.js` — expected: all guard/dispatcher/wiring cases pass
 - `npx mocha --exit --require @babel/register tests/device-attestation.js` — expected: unchanged, all pass (INV-5)
-- `npx tsc --noEmit` — expected: clean
+- `npx tsc --noEmit` — expected: one pre-existing error at recordDeviceAttestation.ts:109 (baseline; reproduced via stash, not introduced by this change) and no others
+## Code Review
+
+### 2026-12-12
+
+Code review complete. 0 `decision-needed`, 7 `patch`, 0 `defer`, 8 rejected. Four lenses ran (blind-hunter, edge-case-hunter, verification-gap, intent-alignment); none failed.
+
+- [x] [Review][Patch] Schema 30/36 split pin is blind — block regex misses 3/4-space closers [tests/mutation-attestation-gate.js:179-211] — 14 of 30 gated mutations close their argument list at 3/4-space indent, so `^  \)` never matches and block extraction bleeds into neighboring mutations; a dropped `deviceUUID` (or a reverted deleteFriendship `uuid!`) ships with the suite green while every affected mutation is rejected at runtime. Fix: anchor block ends at `^\s+\)` (split-pin loop and the deleteFriendship regex).
+- [x] [Review][Patch] Dispatcher enforcement point verified only by fragile substring pins [lambda-fns/index.ts:416-421; tests/mutation-attestation-gate.js:162-177] — deleting `await` (floating promise: resolvers run unwaited, proofless mutations apply) or dropping the `mutationHandlers[...] !== undefined` condition (every Query gets gated) keeps the whole suite green; nothing cross-checks dispatcher handler names against the schema's gated set. Fix: exact-call-text pins (including `await assertMutationAttested(event.arguments?.uuid, event.arguments?.deviceUUID)` and the mutation-only condition) plus a source-text pin comparing mutationHandlers entry names to the schema Mutation set minus UNGATED_MUTATIONS.
+- [x] [Review][Patch] Plan carries stale scope statements and an unachievable tsc expectation [Code Map / Acceptance Criteria / Verification] — Code Map and AC say "31 gated" (final: 30 gated / 6 exempt of 36); Verification says `npx tsc --noEmit` "expected: clean" while a pre-existing baseline error at recordDeviceAttestation.ts:109 is on record. Fix: update those non-frozen sections to the final scope and the baseline-truthful expectation.
+- [x] [Review][Patch] deleteFriendship ownership follow-up lacks a durable home [_bmad-output/plan-attested-mutations-backend-gate.md Implementation Notes] — the pre-existing "any caller knowing a friendshipUuid can delete it" gap is prose-only; add a deferred-work entry per repo convention (the gate now makes the acting uuid available for a future fix).
+- [x] [Review][Patch] Unused import in the new test suite [tests/mutation-attestation-gate.js:27] — OTHER_DEVICE_UUID_V4 imported, never used. Fix: remove.
+- [x] [Review][Patch] New files lack trailing newlines [lambda-fns/controllers/attestation/_gate.ts; tests/mutation-attestation-gate.js; _bmad-output/plan-attested-mutations-backend-gate.md] — verified missing `\n` at EOF on all three. Fix: add.
+- [x] [Review][Patch] Gate adds a connect/clean cycle per gated mutation, unnoted and unasserted on the accept path [lambda-fns/controllers/attestation/_gate.ts] — the guard's clean() closes the client so each resolver reconnects (one extra cycle per gated mutation; scale-negligible); note it in Implementation Notes and assert connect/clean pairing on the accept path in the suite (reject path already covered).
+
+**Rejected**
+
+- deleteFriendship `uuid: String!` breaking change with no mitigation — false: every gated mutation already fails for old clients (no deviceUUID → gate rejection) in the same window and for the same users; the arg only changes the error shape, and deploy ordering + the friends_helper consequence are recorded (epic 3; Change Log).
+- "LIVE row never enforced in SQL" — false: revoke is a hard DELETE and re-attestation upserts in place, so row existence IS liveness; existence-only freshness is the user-accepted design and matches the shipped resetSecret gate (verification-gap independently confirmed).
+- Legacy 64-hex deviceUUID lockout — false: deviceUUID has passed assertValidUuid at record time since the feature shipped; the 64-hex model never shipped and was discarded client-side.
+- No observability for gate rejections — false: rejections throw inside traceWrap (logs when tracing enabled) and surface as unhandled Lambda errors in CloudWatch + AppSync error responses.
+- E01-REQ-03 "silently disappears" — false: it is owned by spike 1.1 (done, accepted) and mapped in the epic's Story Coverage Matrix; the story's AC list correctly excludes it.
+- "getArgs untouched" test regex fragile (first `}` truncation) — false: mutationHandlers entries contain no nested braces, so the non-greedy match lands exactly on each entry's close.
+- Empty Review Triage Log + premature `status: built` — false: the build flow sets status at implementation; `review: pending` carries the true state and this review populates the log.
+- check-then-act window between gate and resolver — low, rejected: negligible window (revocation is self-triggered; the shipped resetSecret gate has the identical shape) and the fix (in-transaction re-verification) adds complexity beyond a direct correction.
