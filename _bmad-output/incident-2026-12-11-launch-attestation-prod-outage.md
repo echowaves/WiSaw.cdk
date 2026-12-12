@@ -118,11 +118,15 @@ branch, not deferral). Implemented on `feat/device-bound-capture`:
   work, VID-6 mixed-case uuid, VID-7 BE-1 connection hygiene on both paths, VID-8 the
   four-file wiring pin. Suite: 95 passing.
 
-**Remaining (app repo, not here):** the UI action that calls `verifyIdentity` with the
-user-typed nick+secret for attached identities, and the product decision on when to surface
-it (nothing trusts attestation rows yet). Until then the interim recovery for a stranded
-device stays detach-and-re-attach. **Deploy note:** the mutation is inert until `cdk deploy`
-ships the schema + resolver mapping + lambda.
+**App half landed same day:** WiSaw `c5b442e2` adds the "Re-verify Identity" action to the
+Secret screen's attached view (reducer `verifyIdentity` → this mutation → record clear +
+immediate re-attestation; VID-C tests; plan in that repo's
+`_bmad-output/initiative-feed-targeting-from-lists/plan-verify-identity-migration.md`). No
+native change — ships via OTA update or a dev-build reload. Still open: the product decision
+on proactively prompting pre-attestation users (nothing trusts attestation rows yet).
+**Deploy note:** end-to-end is inert until `cdk deploy` ships the schema + resolver mapping +
+lambda AND the client update ships; until then the interim recovery for a stranded device
+stays detach-and-re-attach.
 
 ## Process note
 
