@@ -91,7 +91,8 @@ const stubRules = (opts) => [
   // exactly "no row matches expiresAt > now", which Postgres answers as [].
   [/SELECT 1 FROM "DeviceJoinGrants"/i, () => rows(opts.joinGrant)],
   // HARD-2's anonymous-uuid footprint probe: photos exist for this uuid.
-  [/SELECT 1 FROM "Photos" WHERE LOWER\("uuid"\)/i, () => rows(opts.hasPhotos)],
+  // Photos.uuid is a native uuid column — the probe compares with $1::uuid, never LOWER().
+  [/SELECT 1 FROM "Photos" WHERE "uuid" = \$1::uuid/i, () => rows(opts.hasPhotos)],
   // Joining gate, case 4: any attestation row exists for this uuid.
   [/SELECT 1 FROM "DeviceAttestations"/i, () => rows(opts.anyAttested)],
   [/DELETE FROM "DeviceAttestations"/i, () => (opts.trimError ? failure('trim boom') : [])],

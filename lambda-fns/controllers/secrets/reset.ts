@@ -72,9 +72,11 @@ export default async function main (
       throw new Error('Secret reset requires an attested device')
     }
 
+    // Secrets.uuid is a NATIVE uuid column: $1::uuid keeps the lookup case-insensitive
+    // (the cast parses any input casing) where LOWER(uuid) would crash Postgres.
     const existing = (
       await psql.query(
-        'SELECT "uuid", "nickName" FROM "Secrets" WHERE LOWER("uuid") = $1 LIMIT 1',
+        'SELECT "uuid", "nickName" FROM "Secrets" WHERE "uuid" = $1::uuid LIMIT 1',
         [normalizedUuid]
       )
     ).rows

@@ -113,8 +113,12 @@ export async function assertAttestationJoiningAllowed (
   if (own.rows.length > 0) return
 
   // Case 2: the identity is registered — joining it requires the registered credentials.
+  // Secrets.uuid is a NATIVE uuid column: Postgres has no lower(uuid) overload, so the
+  // comparison casts the (already lower-cased, shape-validated) parameter with $1::uuid.
+  // Native uuid values are stored canonically lower-case and the cast parses any input
+  // casing, so this is fully case-insensitive — same semantics as LOWER(), index-friendly.
   const registered = await psql.query(
-    `SELECT "nickName", "secret" FROM "Secrets" WHERE LOWER("uuid") = $1 LIMIT 1`,
+    `SELECT "nickName", "secret" FROM "Secrets" WHERE "uuid" = $1::uuid LIMIT 1`,
     [uuid]
   )
   if (registered.rows.length > 0) {
@@ -149,10 +153,11 @@ export async function assertAttestationJoiningAllowed (
   // attestation; the assertion epic provides the migration path (and the
   // plant-then-attest chain via a planted Secrets row stays open as a recorded
   // residual in _bmad-output/deferred-work.md until uuid ownership is provable).
-  // Case-insensitive like the gate's D1 contract: mixed-case Photos.uuid rows must
-  // not slip the probe.
+  // Photos.uuid is a NATIVE uuid column (no lower(uuid) overload in Postgres): the
+  // gate's D1 case-insensitivity comes from the already-lower-cased parameter cast
+  // with $1::uuid, which parses any input casing against canonically-stored values.
   const photos = await psql.query(
-    'SELECT 1 FROM "Photos" WHERE LOWER("uuid") = $1 LIMIT 1',
+    'SELECT 1 FROM "Photos" WHERE "uuid" = $1::uuid LIMIT 1',
     [uuid]
   )
   if (photos.rows.length > 0) {

@@ -291,12 +291,55 @@ describe('getAttestationChallenge', () => {
     expect(thrown.message).to.equal('This identity cannot be joined from another device')
     // Rejected before any write: no challenge row minted, nothing recorded.
     expect(anyWrite(sql)).to.equal(false)
-    // The probe is case-insensitive (the gate's D1 contract): mixed-case
-    // Photos.uuid rows cannot slip it.
+    // Case-insensitive (the gate's D1 contract) via the $1::uuid cast: Photos.uuid
+    // is a NATIVE uuid column, where Postgres has no lower(uuid) overload — the old
+    // LOWER("uuid") probe crashed with `function lower(uuid) does not exist`.
     const probe = sql.find(({ statement }) => /FROM "Photos"/i.test(statement))
     expect(probe).to.not.equal(undefined)
-    expect(probe.statement).to.contain('LOWER("uuid") = $1')
+    expect(probe.statement).to.contain('WHERE "uuid" = $1::uuid')
+    expect(probe.statement).to.not.contain('LOWER(')
     expect(probe.params).to.deep.equal([DEVICE_UUID.toLowerCase()])
+  })
+})
+
+// LOWER(uuid) against a NATIVE uuid column crashes Postgres with
+// `function lower(uuid) does not exist` — Secrets.uuid and Photos.uuid are
+// Sequelize.UUID, and Postgres has no lower(uuid) overload. The bug 100%-broke
+// launch attestation in prod (zero rows in AttestationChallenges/DeviceAttestations
+// since release) because every other test stubs psql and never inspected the
+// emitted SQL. Pin the SQL contract here: probes against native-uuid columns use
+// the $1::uuid cast and never LOWER(), while DeviceAttestations.uuid — TEXT by
+// design — keeps its LOWER() probes.
+describe('native-uuid lookups — LOWER(uuid) crash regression (PROD-ATTEST)', () => {
+  it('joining gate case 2 queries Secrets with the ::uuid cast, never LOWER()', async () => {
+    const sql = stubPsql({ registered: [REGISTERED_IDENTITY] })
+    await getAttestationChallenge(DEVICE_UUID, 'ios', OTHER_DEVICE_UUID_V4, 'Ada', 'correct-horse')
+    const probe = sql.find(({ statement }) => /FROM "Secrets"/i.test(statement))
+    expect(probe).to.not.equal(undefined)
+    expect(probe.statement).to.contain('WHERE "uuid" = $1::uuid')
+    expect(probe.statement).to.not.contain('LOWER(')
+    expect(probe.params).to.deep.equal([DEVICE_UUID.toLowerCase()])
+  })
+
+  it('resetSecret queries Secrets with the ::uuid cast, never LOWER()', async () => {
+    const sql = stubPsql({ attestedRow: true, registered: [{ uuid: DEVICE_UUID, nickName: 'hopper' }] })
+    await resetSecret(DEVICE_UUID, 'hopper', DEVICE_UUID_V4, 'ios', 'a-brand-new-reset-secret')
+    const probe = sql.find(({ statement }) => /"nickName" FROM "Secrets"/i.test(statement))
+    expect(probe).to.not.equal(undefined)
+    expect(probe.statement).to.contain('WHERE "uuid" = $1::uuid')
+    expect(probe.statement).to.not.contain('LOWER(')
+    expect(probe.params).to.deep.equal([DEVICE_UUID.toLowerCase()])
+  })
+
+  it('registerSecret still probes DeviceAttestations with LOWER() — that column is TEXT by design', async () => {
+    // The sibling guard: the fix must not "helpfully" cast away the LOWER() probes
+    // that are correct against the TEXT DeviceAttestations.uuid column.
+    const sql = stubPsql({ registered: [], uuidAttested: false })
+    await registerSecret(OTHER_UUID, 'newbie', 'correct-horse')
+    const probe = sql.find(({ statement }) => /FROM "DeviceAttestations"/i.test(statement))
+    expect(probe).to.not.equal(undefined)
+    expect(probe.statement).to.contain('LOWER("uuid") = $1')
+    expect(probe.statement).to.not.contain('::uuid')
   })
 })
 
