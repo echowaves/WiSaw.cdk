@@ -128,6 +128,22 @@ on proactively prompting pre-attestation users (nothing trusts attestation rows 
 lambda AND the client update ships; until then the interim recovery for a stranded device
 stays detach-and-re-attach.
 
+## Contract confirmation (user-stated rule, 2026-12-11)
+
+Restated by the user and verified against `assertAttestationJoiningAllowed`:
+an existing device attests with only what it holds (uuid + deviceUUID — case 1);
+attestation for the same uuid from a DIFFERENT deviceUUID always expects nick
+AND secret (case 2 — nick alone never satisfies `assertCredentialsMatch`;
+case 4/HARD-2 refuse joins of anonymous attested uuids outright). The only
+sanctioned exception is the join-grant path, which is transitively compliant:
+grants are created exclusively by calls that presented nick+secret
+(`registerSecret` join/create, `verifyIdentity`). The client sends
+`nickName: null` in attest mutations although the nick is stored (decision
+2026-12-10) — no pass-path uses nick alone, by design. Full write-up with the
+option analysis: WiSaw
+`_bmad-output/initiative-feed-targeting-from-lists/plan-verify-identity-migration.md`
+("Attestation contract confirmation").
+
 ## Process note
 
 Both failures shipped green: the resolver tests stub `psql` (no SQL was ever executed against a
