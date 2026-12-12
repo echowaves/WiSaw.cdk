@@ -47,15 +47,30 @@ Fix: the create branch now calls `writeJoinGrant(uuid, deviceUUID)` after the su
 insert (same best-effort posture: absent/malformed deviceUUID skips the grant, never fails the
 registration). Case 1 takes over from the creator's first successful record.
 
-## Stranded identities (consequence of the outage window)
+## Stranded identities — ALL pre-attestation identities, not just the outage window
 
-Identities registered **during** the outage have a `Secrets` row but no attestation row and no
+**Scope corrected 2026-12-11 19:44 after prod data inspection.** The initial analysis framed
+stranding as an outage-window artifact. It is not: the joining gate rejects **every identity
+registered before the attestation feature existed** the same way — `Secrets` row present, zero
+`DeviceAttestations` rows (the feature did not exist to write one), zero grants, and null-credential
+launch attestation rejected at case 2. Prod confirms it: the newest `Secrets` row is 2026-11-30,
+predating the branch (attestation work began 2026-12-05). Every existing user with a secret
+exhibits exactly the test device's behavior. Neither attestation plan
+(`plan-attestation-join-and-gated-reset.md`, `plan-attestation-reset-on-secret-change.md`)
+considered existing identities — there is no migration path for them in the current design.
+
+These identities have a `Secrets` row but no attestation row and no
 grant. Every launch attestation for them is rejected at case 2 until the device re-presents
 credentials. **Server-side data repair is impossible**: the device's `deviceUUID` was never
 persisted server-side for these identities (it appears only in attest requests, which left no
 rows, and in unstored `registerSecret` args), so there is no source to backfill grants from.
 Adding a credential-less re-vouch mutation would be an identity-hijack vector (the uuid is public
 in every feed; a deviceUUID is free to mint), so none was added.
+
+The gate's rejection is **correct by design** under the current trust model: the uuid is public
+(every feed returns it), no ownership proof exists, and a credential-less re-vouch would let any
+device attest any known identity. The missing piece is a migration path for pre-attestation
+identities, not a gate change.
 
 **Recovery (no code change, current app + fixed backend):**
 
