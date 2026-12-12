@@ -25,10 +25,10 @@ uuid       nickName       secret            outcome
 
 */
 
-// Writes a join grant for a device joining an existing identity: a short-lived single-use
-// vouch that lets the joining device's silent null-credential launch attestation pass gate
-// case 2 until its first successful record. A malformed or absent deviceUUID never fails
-// the registration — the grant is simply skipped (the device must then present the
+// Writes a join grant for a device joining OR creating an identity: a short-lived single-use
+// vouch that lets that device's silent null-credential launch attestation pass gate case 2
+// until its first successful record. A malformed or absent deviceUUID never fails the
+// registration — the grant is simply skipped (the device must then present the
 // registered credentials when it attests).
 async function writeJoinGrant (uuid: string, deviceUUID: unknown): Promise<void> {
   if (typeof deviceUUID !== 'string') return
@@ -148,7 +148,17 @@ export default async function main (
     // BE-1: the connection is released on success AND on every throw path —
     // including the HARD-4 refusal, which throws before any insert.
     try {
-      return await _createSecretRow(uuid, nickName, secret, deviceUUID)
+      const created = await _createSecretRow(uuid, nickName, secret, deviceUUID)
+      // The creator IS the owner: same vouch as the join branch. The creator's
+      // launch attestation presents null credentials, so without a grant an
+      // identity created WITHOUT a pre-existing DeviceAttestations row could
+      // never pass gate case 2 after this insert — the owner was locked out of
+      // attestation (and of attestation-gated resetSecret) entirely. Case 1
+      // takes over once the creator records for the first time. Same
+      // best-effort posture as the join branch: a malformed/absent deviceUUID
+      // skips the grant, never fails the registration.
+      await writeJoinGrant(uuid, deviceUUID)
+      return created
     } finally {
       await psql.clean()
     }

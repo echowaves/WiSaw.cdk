@@ -763,14 +763,47 @@ describe('registerSecret — join grant (GRANT-1)', () => {
     expect(sql.some(({ statement }) => /INSERT INTO "DeviceJoinGrants"/i.test(statement))).to.equal(false)
   })
 
-  it('a fresh registration writes no grant (case 3 covers the device anyway)', async () => {
-    // No Secrets row for the nickName → fresh-registration branch.
+  it('a fresh registration vouches its creator with exactly one DeviceJoinGrants row', async () => {
+    // No Secrets row for the nickName → fresh-registration branch. The creator IS
+    // the owner: same vouch as the join branch, or an identity created WITHOUT a
+    // pre-existing DeviceAttestations row is locked out of gate case 2 forever —
+    // launch attestation presents null credentials, case 3 no longer applies once
+    // the Secrets row exists, and attestation-gated resetSecret stays closed.
     const sql = stubPsql({ registered: [] })
     const secret = await registerSecret(OTHER_UUID, 'newbie', JOIN_SECRET, DEVICE_UUID_V4)
     expect(secret.nickName).to.equal('newbie')
-    expect(sql.some(({ statement }) => /INSERT INTO "DeviceJoinGrants"/i.test(statement))).to.equal(false)
     // A Secrets row IS written on the fresh path.
     expect(sql.some(({ statement }) => /INSERT INTO "Secrets"/i.test(statement))).to.equal(true)
+
+    const grant = sql.find(({ statement }) => /INSERT INTO "DeviceJoinGrants"/i.test(statement))
+    expect(grant).to.not.equal(undefined)
+    // Same binds the gate's live-grant lookup consumes (uuid lower-cased, device hash,
+    // now + TTL) — GRANT-2 pins the lookup side, this pins the write side.
+    expect(grant.params[0]).to.equal(OTHER_UUID.toLowerCase())
+    expect(grant.params[1]).to.equal(sha256hex(DEVICE_UUID_V4))
+    expect(Number(grant.params[2]) - Date.now()).to.be.closeTo(attest.DEVICE_JOIN_GRANT_TTL_MS, 5000)
+    expect(sql.filter(({ statement }) => /INSERT INTO "DeviceJoinGrants"/i.test(statement))).to.have.lengthOf(1)
+
+    // The creator's null-credential launch attestation then passes gate case 2:
+    // replay the registered identity + the grant the create branch just wrote.
+    const sql2 = stubPsql({
+      registered: [{ nickName: 'newbie', secret: sha256hex(JOIN_SECRET) }],
+      joinGrant: true
+    })
+    const nonce = await getAttestationChallenge(OTHER_UUID, 'ios', DEVICE_UUID_V4)
+    expect(nonce).to.match(attest.ATTESTATION_NONCE_RE)
+    const lookup = sql2.find(({ statement }) => /SELECT 1 FROM "DeviceJoinGrants"/i.test(statement))
+    expect(lookup.params.slice(0, 2)).to.deep.equal(grant.params.slice(0, 2))
+  })
+
+  it('a fresh registration without a usable deviceUUID writes no grant, as before', async () => {
+    const sqlAbsent = stubPsql({ registered: [] })
+    expect((await registerSecret(OTHER_UUID, 'newbie', JOIN_SECRET)).nickName).to.equal('newbie')
+    expect(sqlAbsent.some(({ statement }) => /INSERT INTO "DeviceJoinGrants"/i.test(statement))).to.equal(false)
+
+    const sqlMalformed = stubPsql({ registered: [] })
+    expect((await registerSecret(OTHER_UUID, 'newbie2', JOIN_SECRET, 'not-a-uuid')).nickName).to.equal('newbie2')
+    expect(sqlMalformed.some(({ statement }) => /INSERT INTO "DeviceJoinGrants"/i.test(statement))).to.equal(false)
   })
 
   it('releases the connection on the join path (BE-1)', async () => {
