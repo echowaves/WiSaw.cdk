@@ -32,6 +32,7 @@ const {
 
 const psql = require('../lambda-fns/psql.ts').default
 const gate = require('../lambda-fns/controllers/attestation/_gate.ts')
+const hashModule = require('../lambda-fns/controllers/secrets/_hash.ts')
 const deleteFriendship = require('../lambda-fns/controllers/friendships/delete.ts').default
 
 const { patch, restores, clearRestores } = createPatchRecorder()
@@ -40,6 +41,25 @@ const { patch, restores, clearRestores } = createPatchRecorder()
 // device fixtures (the gate checks the PAIR, never either half alone).
 const ACTING_UUID = '11aa22bb-33cc-44dd-88ee-99ff00001111'
 const ACTING_UUID_UPPER = ACTING_UUID.toUpperCase()
+
+// The friendship fixture (a SECOND uuid-shaped value): lets the deleteFriendship pin
+// prove parameter ORDER — a swapped main(friendshipUuid, uuid) still passes malformed
+// rejection, but sends the wrong value to $1 here.
+const FRIENDSHIP_UUID = '44dd55ee-66ff-77aa-88bb-99cc00003333'
+
+// Records and silences console output for one test: rejections must leave a
+// server-side trace (2026-12-13 observability patch) but raw deviceUUID must never
+// be logged in any form.
+function captureConsole () {
+  const events = []
+  const record = (level) => (...args) => events.push({ level, args })
+  patch(console, 'warn', record('warn'))
+  patch(console, 'error', record('error'))
+  return events
+}
+
+const logFields = (events) => Object.assign({}, ...events.map(({ args }) => args.find((a) => a && typeof a === 'object')))
+const serialized = (events) => JSON.stringify(events)
 
 function stubPsql (opts = {}) {
   const sql = createSqlRecorder()
@@ -71,6 +91,13 @@ afterEach(() => {
 })
 
 describe('mutation attestation gate — guard unit', () => {
+  beforeEach(() => {
+    // Expected-rejection traces are noisy by design; keep suite output clean. Tests
+    // that ASSERT the trace use captureConsole() (LIFO: patched on top, unwound first).
+    patch(console, 'warn', () => {})
+    patch(console, 'error', () => {})
+  })
+
   it('accepts a mutation whose deviceUUID hashes to a live row for the acting uuid (E01-REQ-05)', async () => {
     const sql = stubPsql({ attestedRow: true })
     await gate.assertMutationAttested(ACTING_UUID, DEVICE_UUID_V4)
@@ -159,6 +186,57 @@ describe('mutation attestation gate — guard unit', () => {
     await gate.assertMutationAttested(ACTING_UUID, DEVICE_UUID_V4)
     expect(connects).to.equal(1)
     expect(cleans).to.equal(1)
+  })
+
+  it('logs a server-side trace on every rejection path and never logs the raw deviceUUID', async () => {
+    // 2026-12-13 observability patch: a gate rejection previously left no server trace
+    // by default (traceWrap logs only under TRACE_LOG_ENABLED; the guard logged nothing)
+    // while OKR-1 is measured by a production log audit.
+    const cases = [
+      ['missing row', { attestedRow: false }, ACTING_UUID, DEVICE_UUID_V4],
+      ['proofless', { attestedRow: true }, ACTING_UUID, undefined],
+      ['malformed uuid', { attestedRow: true }, 'not-a-uuid', DEVICE_UUID_V4],
+      ['malformed deviceUUID', { attestedRow: true }, ACTING_UUID, 'legacy-64-hex-' + 'a'.repeat(32)]
+    ]
+    for (const [label, opts, uuid, deviceUUID] of cases) {
+      const events = captureConsole()
+      stubPsql(opts)
+      let error
+      try {
+        await gate.assertMutationAttested(uuid, deviceUUID)
+      } catch (e) {
+        error = e
+      }
+      expect(error?.message, `${label}: unified error unchanged (INV-3)`).to.equal('Device attestation required')
+      expect(events, `${label}: rejection must leave a console trace`).to.not.have.lengthOf(0)
+      expect(serialized(events), `${label}: raw deviceUUID must never be logged`).to.not.contain(DEVICE_UUID_V4)
+      // The trace carries the acting uuid (field-agnostic essentials only).
+      if (typeof uuid === 'string' && uuid.length === 36) {
+        expect(serialized(events), `${label}: acting uuid is logged as uuid`).to.contain(uuid)
+      }
+    }
+  })
+
+  it('distinguishes an internal failure (e.g. _hash regression) from a proof failure in the log', async () => {
+    // The shape/normalize catch remaps to the unified error; the ORIGINAL failure must
+    // still be traceable server-side, so an _hash-style regression is not silently
+    // indistinguishable from a proof failure. A plain format error carries no
+    // originalError (its message echoes a raw value).
+    const events = captureConsole()
+    const inner = new Error('boom')
+    // _gate.ts transpiles its `import { _hash }` to a module-object call, so the
+    // regression must be injected on the _hash module's exports, not on _gate's.
+    patch(hashModule, '_hash', () => { throw inner })
+    stubPsql({ attestedRow: true })
+    let error
+    try {
+      await gate.assertMutationAttested(ACTING_UUID, DEVICE_UUID_V4)
+    } catch (e) {
+      error = e
+    }
+    expect(error?.message).to.equal('Device attestation required')
+    expect(logFields(events).originalError, 'original internal error is logged verbatim').to.contain('boom')
+    expect(serialized(events), 'raw deviceUUID must never be logged').to.not.contain(DEVICE_UUID_V4)
   })
 
   it('exposes the exemption set exactly as decided (INV-2 + 2026-12-12 renegotiations)', () => {
@@ -254,6 +332,43 @@ describe('mutation attestation gate — dispatcher wiring', () => {
     expect(error).to.be.instanceOf(Error)
     expect(error.message).to.contain('uuid')
     expect(anyWrite(sql)).to.equal(false)
+  })
+
+  it('pins deleteFriendship parameter order end to end: dispatcher forwarding AND controller signature', async () => {
+    // Both arguments are uuid-shaped, so a swap today would pass the whole guard suite
+    // and become an auth-as-wrong-identity bug once ownership enforcement lands
+    // (recorded deferred-work). Two pins because two sides can drift independently:
+    // the dispatcher's getArgs order and the controller's main(friendshipUuid, uuid).
+    const del = read('../lambda-fns/controllers/friendships/delete.ts')
+    expect(del, 'controller signature order (friendshipUuid, uuid)')
+      .to.match(/export default async function main\(\s*friendshipUuid: string,\s*uuid: string\s*\)/)
+
+    // Call-level flow pin with a WELL-FORMED pair: the DELETE must bind the
+    // friendshipUuid at $1 — a swapped pair sends the acting uuid there instead.
+    const sql = stubPsql({})
+    const result = await deleteFriendship(FRIENDSHIP_UUID, ACTING_UUID)
+    expect(result).to.equal('OK')
+    const deleteCall = sql.find(({ statement }) => /DELETE from "Friendships"/i.test(statement))
+    expect(deleteCall, 'the DELETE ran').to.not.be.undefined
+    expect(deleteCall.params).to.deep.equal([FRIENDSHIP_UUID])
+  })
+
+  it('pins queryHandlers and mutationHandlers name sets disjoint (one gate, one map)', () => {
+    // The dispatcher resolves `queryHandlers[...] ?? mutationHandlers[...]` but gates
+    // via `mutationHandlers[...] !== undefined`: a name present in BOTH maps would run
+    // a Query handler through the mutation gate. Verified disjoint (27 vs 36) on
+    // 2026-12-13 — unpinned until now.
+    const index = read('../lambda-fns/index.ts')
+    const querySection = index.match(/const queryHandlers[\s\S]*?\n\}/)?.[0]
+    const mutationSection = index.match(/const mutationHandlers[\s\S]*?\n\}/)?.[0]
+    expect(querySection).to.be.a('string')
+    expect(mutationSection).to.be.a('string')
+    const queryNames = [...querySection.matchAll(/^  (\w+): \{/gm)].map((m) => m[1])
+    const mutationNames = [...mutationSection.matchAll(/^  (\w+): \{/gm)].map((m) => m[1])
+    expect(queryNames, 'query handler set pin').to.have.lengthOf(27)
+    expect(mutationNames, 'mutation handler set pin').to.have.lengthOf(36)
+    const overlap = queryNames.filter((name) => mutationNames.includes(name))
+    expect(overlap, `no name may sit in both maps (found: ${overlap.join(', ')})`).to.have.lengthOf(0)
   })
 
   it('keeps gated resolver signatures untouched — the proof rides event.arguments', () => {

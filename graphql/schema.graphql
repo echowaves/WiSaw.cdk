@@ -379,10 +379,16 @@ type Mutation {
   # `deviceUUID: String` — the device's SecureStore-held identifier. The resolver dispatcher
   # verifies a live DeviceAttestations row binding (uuid, hash(deviceUUID)) BEFORE the
   # resolver runs; no matching row → the GraphQL error "Device attestation required"
-  # (distinct from ordinary failures — INV-3). The argument is optional at schema level so
-  # the additive-change rule holds and old clients survive until the app ships proof
-  # attachment; absence is a proofless request and is rejected (hard-fail, no log-only
-  # phase — user decision 2026-12-11).
+  # (distinct from ordinary failures — INV-3). The guard gives the SAME message for a
+  # malformed uuid or deviceUUID as for a missing row — no half-probe oracle.
+  #
+  # Rollout caveat: 29 of the 30 gated mutations only gained an OPTIONAL deviceUUID, so
+  # old clients survive those until the app ships proof attachment — but absence is a
+  # proofless request and is rejected (hard-fail, no log-only phase — user decision
+  # 2026-12-11). deleteFriendship's new REQUIRED `uuid: String!` is NOT additive: old
+  # clients' stored delete operations lack the variable and fail AppSync request
+  # validation, so they break until the app update ships — hence the one-release-window
+  # rollout (app first, by minutes; app repo plan-gated-backend-rollout.md).
   # Exempt (user decisions 2026-12-12, recorded in the backend plan's Change Log):
   #   revokeDeviceAttestation (escape hatch), getAttestationChallenge +
   #   recordDeviceAttestation (bootstrap circularity), _notifyPhotoUploadComplete

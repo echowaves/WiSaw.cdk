@@ -29,6 +29,38 @@ export const UNGATED_MUTATIONS: ReadonlySet<string> = new Set([
 
 export const MUTATION_ATTESTATION_ERROR = 'Device attestation required'
 
+// Server-side traces of gate rejections (OKR-1's production log audit is measured
+// against these; traceWrap alone logs only under TRACE_LOG_ENABLED). Both helpers are
+// extracted to keep the guard's complexity inside the repo's max-8 budget. Field-agnostic
+// essentials only: the acting uuid and, when a proof string is present but malformed,
+// its SHA-256 hash — never a raw non-empty deviceUUID (plan bound).
+function logProoflessRejection (uuid: string, deviceUUID: string | null | undefined): void {
+  let deviceUUIDHash: string | null = null
+  if (typeof deviceUUID === 'string' && deviceUUID !== '') {
+    // Logging is best-effort: a broken _hash must never replace the rejection's
+    // distinguishable error (INV-3's single-error contract).
+    try { deviceUUIDHash = _hash(deviceUUID) } catch { /* leave null */ }
+  }
+  console.error('Mutation attestation rejection (proofless request)', {
+    uuid: typeof uuid === 'string' ? uuid : String(uuid),
+    deviceUUIDHash
+  })
+}
+
+function logShapeRejection (uuid: string, error: unknown): void {
+  // An assertValidUuid message echoes the offending raw value — for deviceUUID that is
+  // a forbidden proof — so for format errors log only the field it named; any OTHER
+  // error is an internal regression carrying no proof value, so keep its message.
+  const message = error instanceof Error ? error.message : String(error)
+  const formatFailure = message.startsWith('Wrong UUID format for ')
+  const failedField = formatFailure ? message.slice('Wrong UUID format for '.length).split(':')[0] : 'unknown'
+  console.error('Mutation attestation rejection (malformed uuid/deviceUUID)', {
+    uuid,
+    failedField,
+    ...(formatFailure ? {} : { originalError: message })
+  })
+}
+
 export function isMutationGated (fieldName: string): boolean {
   return !UNGATED_MUTATIONS.has(fieldName)
 }
@@ -42,6 +74,7 @@ export async function assertMutationAttested (
   deviceUUID: string | null | undefined
 ): Promise<void> {
   if (typeof uuid !== 'string' || typeof deviceUUID !== 'string' || deviceUUID === '') {
+    logProoflessRejection(uuid, deviceUUID)
     throw new Error(MUTATION_ATTESTATION_ERROR)
   }
 
@@ -52,7 +85,11 @@ export async function assertMutationAttested (
     assertValidUuid(deviceUUID, 'deviceUUID')
     normalizedUuid = uuid.toLowerCase()
     deviceUUIDHash = _hash(deviceUUID)
-  } catch {
+  } catch (error) {
+    // Log the ORIGINAL failure before remapping to the unified message, so an
+    // unexpected internal failure (e.g. an _hash regression) is not silently
+    // indistinguishable from a proof failure.
+    logShapeRejection(uuid, error)
     throw new Error(MUTATION_ATTESTATION_ERROR)
   }
 
@@ -63,6 +100,10 @@ export async function assertMutationAttested (
       [normalizedUuid, deviceUUIDHash]
     )
     if (attested.rows.length === 0) {
+      console.warn('Mutation attestation rejection (no live attestation row)', {
+        uuid: normalizedUuid,
+        deviceUUIDHash
+      })
       throw new Error(MUTATION_ATTESTATION_ERROR)
     }
   } finally {

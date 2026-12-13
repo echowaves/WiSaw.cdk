@@ -8,10 +8,10 @@ baseline_revision: 'WiSaw.cdk 23433cb'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: 'pending'
-review_source: ''
-lenses_ran: []
-review_loop_iteration: 0
+review: 'full'
+review_source: 'bmad-code-review 2026-12-12 (see Review Triage Log / Code Review)'
+lenses_ran: ['blind-hunter', 'edge-case-hunter', 'verification-gap', 'intent-alignment']
+review_loop_iteration: 1
 context:
   - _bmad-output/initiative-attested-mutations/tickets/epic-attestation-gate/tickets/spike-settled-per-mutation-proof-mechanism.md
   - _bmad-output/initiative-attested-mutations/tickets/epic-attestation-gate/tickets/story-backend-enforces-the-gate-on-every-gated-mutation.md
@@ -173,6 +173,29 @@ error of INV-3). The guard is one shared helper, not per-controller copies.
   `lambda-fns/index.ts` under ts-node (the import fails to transpile — pre-existing repo constraint;
   the existing suite pins dispatcher wiring the same way). The gate decision
   (`isMutationGated`, `UNGATED_MUTATIONS`) lives in `_gate.ts` so it is unit-testable directly.
+- 2026-12-13 (post-review patch, four-lens review 2026-12-12 follow-up): observability + pin
+  hardening, no behavior change (guard semantics, exemption set, resolver signatures, and the
+  single distinguishable error contract all untouched; no deploy):
+  - `assertMutationAttested` now logs every rejection server-side (proofless, shape, no-live-row)
+    — field-agnostic essentials only (acting uuid + SHA-256 hash of deviceUUID, never the raw
+    proof; format-error paths additionally log the failing field WITHOUT the assertValidUuid
+    message, which echoes raw values; internal/non-format errors keep their original message so
+    an `_hash`-style regression stays distinguishable from a proof failure). OKR-1's production
+    log audit had no default trace to measure.
+  - `graphql/schema.graphql` Mutation gate comment corrected: the additive-change claim holds for
+    the 29 mutations that only gained an OPTIONAL `deviceUUID`, but `deleteFriendship`'s new
+    REQUIRED `uuid: String!` fails old clients at AppSync request validation until the app update
+    ships — hence the one-release-window rollout (app first, by minutes; app repo
+    `plan-gated-backend-rollout.md`). Comment also now states the guard's malformed-input contract
+    (same 'Device attestation required' message, no half-probe oracle). Comment-only.
+  - Gate test suite 14 → 18: rejection-trace pins (every rejection path logs; raw deviceUUID never
+    appears; internal-failure originalError distinguishable), deleteFriendship parameter-order pin
+    (controller signature regex + well-formed-pair call-level flow — both args are uuid-shaped, so a
+    swap would pass the whole suite until ownership enforcement lands), and a queryHandlers/
+    mutationHandlers disjointness pin (a name in both maps would run a Query handler through the
+    mutation gate; verified disjoint 27 vs 36). All four new pins mutation-checked (suite red when
+    the pinned behavior is broken, per the abaa8e1 precedent). Frontmatter updated to the
+    completed 2026-12-12 four-lens review this file already records.
 
 ## Review Triage Log
 
