@@ -60,7 +60,16 @@ export function createWaf (scope: Construct, apiArn: string): void {
           statement: {
             managedRuleGroupStatement: {
               vendorName: 'AWS',
-              name: 'AWSManagedRulesCommonRuleSet'
+              name: 'AWSManagedRulesCommonRuleSet',
+              // SizeRestrictions_BODY has a hard 8192-byte cap and blocks
+              // recordDeviceAttestation: its base64 App Attest proof (CBOR +
+              // Apple cert chain) is the app's only >8 KB request body, and the
+              // proof must travel verbatim. Excluding body-SIZE inspection does
+              // not widen the injection surface: the API is JSON-only POST to
+              // /graphql, every resolver uses parameterized SQL, AppSync enforces
+              // its own request-size limit, and the group's content-inspection
+              // rules (XSS/RFI/SQLi) stay active. Do not remove this exclusion.
+              excludedRules: [{ name: 'SizeRestrictions_BODY' }]
             }
           }
         }
