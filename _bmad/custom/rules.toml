@@ -21,3 +21,23 @@ persistent_facts = [
   "If the change also touches the frontend app repo (../WiSaw), create a corresponding branch with the same name in that repo before editing there.",
   "Reflect BMad artifacts in each repo the change is made in: planning docs, ticket updates, and repo guidance (e.g. AGENTS.md bmad context blocks) belong to the repo(s) carrying the code change, updated in the same branch so every repo reflects its own part of the change.",
 ]
+
+[[rules]]
+id = "pin-dependency-versions-agent"
+match = ["bmad-agent-dev", "bmad-toolsmith"]
+surface = "agent"
+
+[rules.agent]
+persistent_facts = [
+  "Dependency versions must always be pinned to exact, full semantic versions (major.minor.patch, e.g. 1.2.3) — never ranges, ^/~ prefixes, partial versions like 1.2, or latest/floating tags. When adding, updating, or reviewing any dependency, enforce exact full versions: unpinned dependencies invite supply-chain attacks such as typosquatting and malicious version injection.",
+]
+
+[[rules]]
+id = "pin-dependency-versions-workflow"
+match = ["bmad-build*", "bmad-code-review", "bmad-qa-generate-e2e-tests"]
+surface = "workflow"
+
+[rules.workflow]
+persistent_facts = [
+  "Dependency versions must always be pinned to exact, full semantic versions (major.minor.patch, e.g. 1.2.3) — never ranges, ^/~ prefixes, partial versions like 1.2, or latest/floating tags. When adding, updating, or reviewing any dependency, enforce exact full versions: unpinned dependencies invite supply-chain attacks such as typosquatting and malicious version injection.",
+]
