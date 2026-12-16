@@ -334,7 +334,7 @@ function buildSeoBody (options = {}) {
         embedUrl: pageUrl,
         // ISO 8601 is the form VideoObject requires; an unmeasured video publishes nothing.
         duration: iso8601Duration(duration) || undefined,
-        creator: { '@type': 'Organization', name: 'WiSaw' }
+        creator: { '@type': 'Organization', name: 'WiSaw', url: 'https://wisaw.com' }
       }
     : {
         '@context': 'https://schema.org',
