@@ -63,6 +63,15 @@ const SKELETON_STYLE = '<style>' +
   '.wsk-media{display:block;width:100%;height:100%;object-fit:contain;' +
   'border-radius:' + MEDIA_RADIUS_PX + 'px}' +
   '.wsk-box--broken .wsk-media{visibility:hidden}' +
+  // The recognition tag row is the page's single, SERP-visible tag display, so it is styled here to
+  // paint as pills with the edge's first frame instead of waiting on the async app sheet. var()
+  // carries light-theme fallbacks; the async sheet overrides them for dark mode, the same contract
+  // the .wsk-box background above uses. Descendant selector only, no angle brackets.
+  '.wsk-main a[rel="tag"]{display:inline-block;margin:0 4px 6px 0;padding:5px 14px;' +
+  'border:1px solid var(--border,rgba(15,23,42,0.12));border-radius:18px;' +
+  'background:var(--bg-card,#eef2f8);color:var(--link,#2f43c4);text-decoration:none;' +
+  'font-weight:600;font-size:13px;letter-spacing:0.3px}' +
+  '.wsk-main a[rel="tag"]:hover{background:var(--btn-bg,#4f5fd0);border-color:var(--btn-bg,#4f5fd0);color:#fff}' +
   '@media screen and (min-width:' + DETAIL_MOBILE_BREAKPOINT + 'px){' +
   '.wsk-box{width:var(--wsk-cap,' + DETAIL_MAX_SIDE + 'px)}}' +
   '@media screen and (max-width:768px){.wsk-slot-header{min-height:' + HEADER_MOBILE_PX + 'px}}' +
