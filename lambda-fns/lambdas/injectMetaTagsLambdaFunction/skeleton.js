@@ -214,13 +214,15 @@ function descriptionMarkup (description) {
   return '<p>' + escapeHtmlText(description) + '</p>'
 }
 
-/** Up to eight recognition labels as search links, or nothing at all when there are none. */
+/** Up to eight recognition labels as search links, or nothing at all when there are none. The row
+ *  carries an accessible group name so a screen reader announces it as the photo's tags; the link
+ *  bytes — the SERP-visible copy — are untouched. */
 function labelLinksMarkup (labels) {
   const links = (Array.isArray(labels) ? labels : [])
     .slice(0, FRAME_LABEL_LIMIT)
     .map((label) => `<a rel="tag" href="/search/${escapeHtmlAttribute(encodeURIComponent(label))}">${escapeHtmlText(label)}</a>`)
     .join(' ')
-  return links ? `<p>${links}</p>` : ''
+  return links ? `<p role="group" aria-label="Tags">${links}</p>` : ''
 }
 
 /** The one link the frame carries for a reader who arrived on a media page and wants the site. */

@@ -463,6 +463,13 @@ describe('the skeleton through the real mount point', () => {
     expect(body).to.include('<a rel="tag" href="/search/pier">pier</a> <a rel="tag" href="/search/dusk">dusk</a>')
     expect(body).to.include('<nav><a href="/">WiSaw - free authentic stock photos and videos</a></nav>')
   })
+
+  it('announces the tag row as a named group', () => {
+    // Audit A-1: the links alone give a screen reader no hint that this row is the photo's tags.
+    // The group name is invisible; the link bytes the contract above pins are unchanged.
+    const body = buildSeoBody(PHOTO_BODY_OPTIONS)
+    expect(body).to.include('<p role="group" aria-label="Tags"><a rel="tag" href="/search/pier">')
+  })
 })
 
 describe('the fixture against the real client shell', () => {
