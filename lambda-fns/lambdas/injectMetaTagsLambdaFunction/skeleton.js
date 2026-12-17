@@ -72,6 +72,12 @@ const SKELETON_STYLE = '<style>' +
   'background:var(--bg-card,#eef2f8);color:var(--link,#2f43c4);text-decoration:none;' +
   'font-weight:600;font-size:13px;letter-spacing:0.3px}' +
   '.wsk-main a[rel="tag"]:hover{background:var(--btn-bg,#4f5fd0);border-color:var(--btn-bg,#4f5fd0);color:#fff}' +
+  // The back-to-gallery control (audit U-1): compact and muted so the photo stays the hero, but a
+  // real link — underline on hover/focus — so it reads as a control, not caption text. Same
+  // var()-with-light-fallback contract as the pills; the async sheet carries dark mode.
+  '.wsk-main .wsk-back{display:inline-block;margin:2px 0 6px;color:var(--text-muted,#5b6472);' +
+  'font-size:13px;text-decoration:none}' +
+  '.wsk-main .wsk-back:hover,.wsk-main .wsk-back:focus-visible{color:var(--link,#2f43c4);text-decoration:underline}' +
   '@media screen and (min-width:' + DETAIL_MOBILE_BREAKPOINT + 'px){' +
   '.wsk-box{width:var(--wsk-cap,' + DETAIL_MAX_SIDE + 'px)}}' +
   '@media screen and (max-width:768px){.wsk-slot-header{min-height:' + HEADER_MOBILE_PX + 'px}}' +
@@ -168,12 +174,21 @@ function slot (name) {
  * `SKELETON_STYLE` selects `.wsk-main` by class with descendant selectors only, so nothing keys on
  * the tag name, and the mount-point scanner counts `</div>`, which `<main>` neither adds nor drops.
  */
+/**
+ * The real way back (audit U-1): a compact control right under the media, for the reader who
+ * landed on a deep link and has no browsing history to go back to. Server-rendered so it is on
+ * the edge's first paint; the tagline nav at the column foot stays as the no-JS/SEO home link.
+ * The aria-label keeps the arrow out of the accessible name.
+ */
+const BACK_LINK_HTML = '<a class="wsk-back" href="/" aria-label="Back to gallery">← Back to gallery</a>'
+
 function renderSkeleton (parts = {}) {
   const { mediaHtml = '', boxStyle = '', title = '', descriptionHtml = '', labelLinksHtml = '', navHtml = '' } = parts
   return '<div class="wsk">' +
     slot('header') +
     '<main class="wsk-main">' +
     '<div class="wsk-box" style="' + boxStyle + '">' + mediaHtml + '</div>' +
+    BACK_LINK_HTML +
     '<h1>' + title + '</h1>' +
     descriptionHtml +
     labelLinksHtml +

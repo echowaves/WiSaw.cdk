@@ -470,6 +470,17 @@ describe('the skeleton through the real mount point', () => {
     const body = buildSeoBody(PHOTO_BODY_OPTIONS)
     expect(body).to.include('<p role="group" aria-label="Tags"><a rel="tag" href="/search/pier">')
   })
+
+  it('carries a real back-to-gallery control between the media and the heading', () => {
+    // Audit U-1: the only way back used to be the SEO-shaped tagline at the column foot, which
+    // readers scanning for "back" miss. The control is server-rendered — on the edge's first
+    // paint — and sits in the reading path right under the media.
+    const body = buildSeoBody(PHOTO_BODY_OPTIONS)
+    expect(body).to.include('<a class="wsk-back" href="/" aria-label="Back to gallery">← Back to gallery</a>')
+    const back = body.indexOf('class="wsk-back"')
+    expect(back).to.be.above(body.indexOf('class="wsk-box"'))
+    expect(back).to.be.below(body.indexOf('<h1>'))
+  })
 })
 
 describe('the fixture against the real client shell', () => {
