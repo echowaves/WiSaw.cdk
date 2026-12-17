@@ -177,8 +177,11 @@ function renderSkeleton (parts = {}) {
     '<h1>' + title + '</h1>' +
     descriptionHtml +
     labelLinksHtml +
-    navHtml +
     slot('below') +
+    // The home link sits at the foot of the column, after the enhancement slot, so it stops cutting
+    // between the photo's tags and its comments on every detail page. Same bytes, new position: the
+    // SERP-copy contract pins the link's presence, never its place in the column.
+    navHtml +
     '</main>' +
     slot('footer') +
     '</div>'
