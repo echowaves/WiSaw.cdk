@@ -78,9 +78,22 @@ const SKELETON_STYLE = '<style>' +
   '.wsk-main .wsk-back{display:inline-block;margin:2px 0 6px;color:var(--text-muted,#5b6472);' +
   'font-size:13px;text-decoration:none}' +
   '.wsk-main .wsk-back:hover,.wsk-main .wsk-back:focus-visible{color:var(--link,#2f43c4);text-decoration:underline}' +
+  // The frame's own type scale (audit C-1): the h1 and description used to ride UA defaults until
+  // the async app sheet landed, then snap to Bootstrap's reboot scale — a late rescale of the
+  // page's only heading, and UA-black text on a dark first paint. These values mirror Bootstrap
+  // 5.3.8 exactly (heading reboot + the 1200px cap; paragraph margins + body line-height),
+  // colored with the same var()-with-light-fallback contract, so the sheet changes nothing here
+  // and the dark paint is readable from the first byte. `.wsk-main h1` (0,1,1) outranks
+  // Bootstrap's bare `h1` (0,0,1) in both hosts, so the pinned scale wins before and after.
+  '.wsk-main h1{margin:0 0 .5rem;font-weight:500;line-height:1.2;' +
+  'font-size:calc(1.375rem + 1.5vw);color:var(--text-primary,#111827)}' +
+  // The description carries its own class because the tag row is also a paragraph inside .wsk-main
+  // and this block is descendant-selectors-only: nothing else can name the description alone.
+  '.wsk-main .wsk-desc{margin:0 0 1rem;line-height:1.5;color:var(--text-primary,#111827)}' +
   '@media screen and (min-width:' + DETAIL_MOBILE_BREAKPOINT + 'px){' +
   '.wsk-box{width:var(--wsk-cap,' + DETAIL_MAX_SIDE + 'px)}}' +
   '@media screen and (max-width:768px){.wsk-slot-header{min-height:' + HEADER_MOBILE_PX + 'px}}' +
+  '@media screen and (min-width:1200px){.wsk-main h1{font-size:2.5rem}}' +
   '</style>'
 
 // Hides the media box's picture when the object is gone, leaving the reserved geometry in place:
@@ -226,7 +239,7 @@ const FALLBACK_DESCRIPTIONS = {
 }
 
 function descriptionMarkup (description) {
-  return '<p>' + escapeHtmlText(description) + '</p>'
+  return '<p class="wsk-desc">' + escapeHtmlText(description) + '</p>'
 }
 
 /** Up to eight recognition labels as search links, or nothing at all when there are none. The row

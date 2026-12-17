@@ -459,9 +459,27 @@ describe('the skeleton through the real mount point', () => {
   it('keeps the SERP-visible copy identical to the pre-skeleton page', () => {
     const body = buildSeoBody(PHOTO_BODY_OPTIONS)
     expect(body).to.include(`<h1>${PHOTO_BODY_OPTIONS.pageTitle}</h1>`)
-    expect(body).to.include(`<p>${PHOTO_BODY_OPTIONS.description}</p>`)
+    // The class on the description is presentational (audit C-1 scopes its typography by class);
+    // what the contract pins is the copy: the text bytes inside, unchanged.
+    expect(body).to.include(`<p class="wsk-desc">${PHOTO_BODY_OPTIONS.description}</p>`)
     expect(body).to.include('<a rel="tag" href="/search/pier">pier</a> <a rel="tag" href="/search/dusk">dusk</a>')
     expect(body).to.include('<nav><a href="/">WiSaw - free authentic stock photos and videos</a></nav>')
+  })
+
+  it('pins the frame type scale so the async sheet cannot rescale it (audit C-1)', () => {
+    // The h1 and description used to paint at UA defaults until the async app sheet landed, then
+    // snap to Bootstrap's reboot scale: a late rescale of the page's only heading, and UA-black
+    // text on a dark first paint. The frame now carries the scale itself — these values mirror
+    // Bootstrap 5.3.8 exactly (heading reboot + the 1200px cap; paragraph margins + body
+    // line-height), colored with the var()-with-light-fallback contract, so the sheet changes
+    // nothing and `.wsk-main h1` (0,1,1) outranks Bootstrap's bare `h1` in both hosts either way.
+    expect(SKELETON_STYLE).to.include(
+      '.wsk-main h1{margin:0 0 .5rem;font-weight:500;line-height:1.2;font-size:calc(1.375rem + 1.5vw);color:var(--text-primary,#111827)}'
+    )
+    expect(SKELETON_STYLE).to.include('@media screen and (min-width:1200px){.wsk-main h1{font-size:2.5rem}}')
+    expect(SKELETON_STYLE).to.include(
+      '.wsk-main .wsk-desc{margin:0 0 1rem;line-height:1.5;color:var(--text-primary,#111827)}'
+    )
   })
 
   it('announces the tag row as a named group', () => {
